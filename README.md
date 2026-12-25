@@ -41,6 +41,7 @@ your UniFi gear.
 | **Netgear** ProSAFE Plus: GS108PEv2, GS116Ev2, JGS516PE *(next release)* | Starting point | Starting point | A GS108PEv2 and a GS116Ev2, VLANs changed on both | [netgear-nsdp](docs/netgear-nsdp.md) |
 | **Zyxel** GS1200 *(next release)* | Starting point | Starting point | A GS1200-8; changes on an unused port | [zyxel](docs/zyxel.md) |
 | **Cisco SG200-08P and SG200-08** *(next release)* | Starting point | No | An SG200-08P | [sg200](docs/sg200.md) |
+| **Cisco Mobility Express** access points *(next release)* | Starting point | No | Two access points on one Mobility Express: AIR-AP2802I, AIR-CAP3702I | [mobilityexpress](docs/mobilityexpress.md) |
 | **Cisco Catalyst 3650** | Starting point | Starting point | No report yet; same software as the 3850 | [cisco](docs/cisco.md#catalyst-3650) |
 | **Cisco SG350**, 350 and 550 series | Starting point | Starting point | No report yet; simulated only | [sg350](docs/sg350.md) |
 | **Juniper** EX and QFX (ELS) | Starting point | Starting point | No report yet; a virtual switch only | [junos](docs/junos.md) |

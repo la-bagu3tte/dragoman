@@ -38,6 +38,8 @@ HORACO = dict(SIM, DEVICE_BACKEND="horaco", HORACO_HOST="192.0.2.10", HORACO_USE
 SNMP = dict(SIM, DEVICE_BACKEND="snmp", SNMP_HOST="192.0.2.10", SNMP_COMMUNITY="s3cret-value")
 NETGEAR = dict(SIM, DEVICE_BACKEND="netgear_nsdp", NETGEAR_NSDP_HOST="192.0.2.10", NETGEAR_NSDP_PW="s3cret-value",
                NETGEAR_NSDP_UPLINK="8")
+MOBILITYEXPRESS = dict(SIM, DEVICE_BACKEND="mobilityexpress", DEVICE_MODEL="U7HD", MOBILITYEXPRESS_HOST="192.0.2.10",
+                       MOBILITYEXPRESS_USER="u", MOBILITYEXPRESS_PW="s3cret-value", MOBILITYEXPRESS_AP="AP-North")
 
 
 def read_names():
@@ -53,7 +55,7 @@ def read_names():
 class OtherBackends(unittest.TestCase):
     def test_good(self):
         for env in (ROUTEROS, JUNOS, HORACO, dict(HORACO, HORACO_UPLINK="9"),
-                    dict(HORACO, HORACO_UPLINK="9", HORACO_APPLY="1", HORACO_PROTECT="3,5-7"), FASTIRON, dict(FASTIRON, FASTIRON_PORTS="1/1/1-48,1/2/1-4"), EDGESWITCH, dict(EDGESWITCH, EDGESWITCH_PORTS="0/1-16"), SG350, dict(SG350, SG350_PORTS="gi1-24,te1/0/1-4"), SNMP, dict(SNMP, SNMP_PORTS="1-24,49"), dict(JUNOS, FIRST_PUSH="hold"), NETGEAR, dict(NETGEAR, NETGEAR_NSDP_APPLY="1", NETGEAR_NSDP_PROTECT="3,5-7", NETGEAR_NSDP_PORT="63322", NETGEAR_NSDP_CLIENT_PORT="63331"), dict(NETGEAR, NETGEAR_NSDP_PW="x" * 19, NETGEAR_NSDP_UPLINK_CHASSIS_MAC="74:83:c2:12:34:56", NETGEAR_NSDP_UPLINK_PORT_ID="Port 2")):
+                    dict(HORACO, HORACO_UPLINK="9", HORACO_APPLY="1", HORACO_PROTECT="3,5-7"), FASTIRON, dict(FASTIRON, FASTIRON_PORTS="1/1/1-48,1/2/1-4"), EDGESWITCH, dict(EDGESWITCH, EDGESWITCH_PORTS="0/1-16"), SG350, dict(SG350, SG350_PORTS="gi1-24,te1/0/1-4"), SNMP, dict(SNMP, SNMP_PORTS="1-24,49"), dict(JUNOS, FIRST_PUSH="hold"), NETGEAR, dict(NETGEAR, NETGEAR_NSDP_APPLY="1", NETGEAR_NSDP_PROTECT="3,5-7", NETGEAR_NSDP_PORT="63322", NETGEAR_NSDP_CLIENT_PORT="63331"), dict(NETGEAR, NETGEAR_NSDP_PW="x" * 19, NETGEAR_NSDP_UPLINK_CHASSIS_MAC="74:83:c2:12:34:56", NETGEAR_NSDP_UPLINK_PORT_ID="Port 2"), MOBILITYEXPRESS):
             self.assertEqual(settings.validate(env), ([], []))
 
     def test_bad(self):
@@ -68,6 +70,8 @@ class OtherBackends(unittest.TestCase):
                           (dict(JUNOS, JUNOS_UPLINK="29"), "JUNOS_UPLINK"), (dict(SNMP, SNMP_PORTS="24-1"), "SNMP_PORTS"),
                           (dict(SNMP, SNMP_PORTS="ge1"), "SNMP_PORTS"),
                           (dict(FASTIRON, FASTIRON_PORTS="ge1"), "FASTIRON_PORTS"),
+                          (dict(MOBILITYEXPRESS, MOBILITYEXPRESS_AP="AP North; reset"), "MOBILITYEXPRESS_AP"),
+                          (dict(MOBILITYEXPRESS, DEVICE_MODEL="US24PRO2"), "DEVICE_MODEL"),
                           (dict(EDGESWITCH, EDGESWITCH_PORTS="1-16"), "EDGESWITCH_PORTS"),
                           (dict(SG350, SG350_PORTS="1-16"), "SG350_PORTS"), (dict(SG350, SG350_APPLY="1"), "SG350_UPLINK"),
                           (dict(JUNOS, DEVICE_FEATURES_OFF="stp"), "withhold"),
@@ -133,7 +137,7 @@ class DocsMatchCode(unittest.TestCase):
         self.assertEqual(block, settings.markdown_table(), "run python3 tools/env-table.py")
 
     def test_docs_name_only_real_settings(self):
-        pattern = re.compile(r"`((?:FAKE|CISCO|ROUTEROS|HORACO|RTLP|JUNOS|FASTIRON|EDGESWITCH|SG200|SG350|SNMP|CONTROLLER|HEARTBEAT)_[A-Z0-9_]+)")
+        pattern = re.compile(r"`((?:FAKE|CISCO|ROUTEROS|HORACO|RTLP|JUNOS|FASTIRON|EDGESWITCH|SG200|SG350|SNMP|MOBILITYEXPRESS|CONTROLLER|HEARTBEAT)_[A-Z0-9_]+)")
         paths = [os.path.join(DOCS, fn) for fn in os.listdir(DOCS) if fn.endswith(".md")]
         paths.append(os.path.join(tests.util.ROOT, "README.md"))
         for path in paths:
@@ -193,7 +197,7 @@ class Validate(unittest.TestCase):
                "HEARTBEAT_MAX_AGE": "5"}
         errs = "\n".join(self.errors(env))
         for name in ("DEVICE_SSH_PORT='70000': must be 1-65535",
-                     "DEVICE_BACKEND='simulated': must be one of sim, cisco, routeros, swos, swos_full, tplink, zyxel, horaco, rtlplayground, junos, fastiron, edgeswitch, sg350, snmp, engenius, sg200, netgear_nsdp",
+                     "DEVICE_BACKEND='simulated': must be one of sim, cisco, routeros, swos, swos_full, tplink, zyxel, horaco, rtlplayground, junos, fastiron, edgeswitch, sg350, snmp, engenius, sg200, netgear_nsdp, mobilityexpress",
                      "DEVICE_MAC='01:00:5e:00:00:01': is a multicast", "DEVICE_IP='controller': must be an IPv4",
                      "INFORM_URL='controller:8080'", "DEVICE_SYSID='0xeb36': must be a whole number",
                      "HEARTBEAT_MAX_AGE='5': must be at least 30"):
