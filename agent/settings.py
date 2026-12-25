@@ -201,7 +201,7 @@ SPEC = [
             "`docs/sg350.md`), `linuxbridge` (a Linux bridge, read-only, `docs/linuxbridge.md`), `snmp` (TP-Link Omada, Netgear "
             "and others, read-only but for the GS348T and older Catalysts, `docs/snmp.md`), `netgear_nsdp` (a Netgear "
             "ProSAFE Plus over NSDP, `docs/netgear-nsdp.md`) or `mobilityexpress` (an access point of a Cisco Mobility Express, "
-            "read-only, `docs/mobilityexpress.md`)."),
+            "`docs/mobilityexpress.md`)."),
     Setting("DEVICE_MAC", None, "all", mac,
             "The device's identity. Use a Ubiquiti OUI (recent Protect releases refuse other prefixes and Network "
             "may follow) with the low three bytes derived from something stable, e.g. a hash of the switch's "
@@ -684,6 +684,9 @@ SPEC = [
     Setting("MOBILITYEXPRESS_AP", None, "mobilityexpress", ap_name,
             "The access point this agent shows, by its name in `show ap summary`. Each one needs an agent of its own.",
             required=True),
+    Setting("MOBILITYEXPRESS_APPLY", "0", "mobilityexpress", flag,
+            "`1` sets the channel, width and power of the access point's radios as the controller has them, and blinks its LED; `0` "
+            "only logs what it would send."),
     Setting("MOBILITYEXPRESS_REPIN", "0", "mobilityexpress", flag,
             "`1` replaces the pinned SSH host key with what the Mobility Express presents next, once per start; unset it "
             "afterwards."),

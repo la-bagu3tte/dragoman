@@ -1,12 +1,14 @@
-"""Read-only backend for one access point of a Cisco Mobility Express (docs/mobilityexpress.md).
+"""Backend for one access point of a Cisco Mobility Express (docs/mobilityexpress.md).
 
 A Mobility Express is a wireless controller that runs on one of its own access points. UniFi knows no such thing, only
 access points, so one agent shows one of them, and reads it over the SSH command line of the Mobility Express. It sends
-`show` commands and nothing else: Cli.allowed is the whole list.
+`show` commands and nothing else: Cli.allowed is the whole list. With MOBILITYEXPRESS_APPLY=1 it also sets the channel, width and
+power of that access point's radios and blinks its LED: writer() has the whole list of those.
 """
 
 import asyncio
 import functools
+import json
 import logging
 import os
 import re
@@ -16,6 +18,8 @@ import asyncssh
 
 import accesspoint
 import clishell
+import lifecycle
+import mobilityexpress_radio as radios_
 import polled
 from accesspoint import Air, Radio, Station, Vap
 from clishell import CliBackend, CliError
@@ -28,6 +32,12 @@ LOGIN_PAUSE = 900      # seconds without a login after a refused one: repeats lo
 MAC = r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}"
 BANDS = (("802.11b", "802.11-abgn"), ("802.11a",))   # by slot; a radio that does both bands has a name of its own
 GONE = "AP name is invalid"
+REMARK = re.compile(r"Note:|already in requested config|already configured")
+SETTLE, LOOKS = 3, 6   # a changed radio is read back this many seconds apart, this often
+UP_WITHIN = 300        # seconds for a changed radio to come up; one on a radar channel listens for a minute first
+CHANGE_MAX = 30        # seconds for all the commands sent while a radio is off, and again for each try to turn it on
+FAILED_FOR = 3600      # seconds before settings that did not work are tried again: every try cuts the radio
+BLINK = 3600           # seconds, the most there is: the LED stops by itself when the agent is gone
 
 
 class LoginRefused(CliError):
@@ -65,6 +75,35 @@ class Cli(clishell.Cli):
             raise LoginRefused("login refused (MOBILITYEXPRESS_USER, MOBILITYEXPRESS_PW)")
         self.host = hit[1].strip()
         await self.run(self.no_pager)
+
+
+def why(exc):
+    """An exception in words; one that a limit in time raised has none."""
+    return str(exc) or (clishell.ENDLESS if isinstance(exc, TimeoutError) else type(exc).__name__)
+
+
+def writer(ap):
+    """The Cli that may also change one access point, and only that one: every command has its name in it."""
+    ap = re.escape(ap)
+    band = r"802\.11(?:a|b|-abgn)"
+
+    class Writer(Cli):
+        allowed = re.compile(
+            Cli.allowed.pattern +
+            rf"|config {band} (?:disable|enable) {ap}"
+            rf"|config {band} channel ap {ap} (?:global|[0-9]{{1,3}})"
+            rf"|config {band} txPower ap {ap} (?:global|[1-8])"
+            rf"|config 802\.11a chan_width {ap} (?:20|40|80|160)"
+            rf"|config ap led-state flash (?:{BLINK}|disable) {ap}")
+
+        async def run(self, command):
+            """An answer to a setting is not a refusal: it can be a remark, or that the radio is set so already. It is logged, and
+            what the radio runs is read afterwards."""
+            out = await super().run(command)
+            if command.startswith("config ") and out.strip() and not REMARK.search(out):
+                log.info("%s: %s", command, " ".join(out.split())[:150])
+            return out
+    return Writer
 
 
 # --- parsing --------------------------------------------------------------------------------------------------------
@@ -193,10 +232,17 @@ class MobilityExpressBackend(accesspoint.AccessPoint, CliBackend):
         env = os.environ
         login = env["MOBILITYEXPRESS_USER"], env["MOBILITYEXPRESS_PW"]
         # No MAC for the base: it is there to write a switch's ports into the controller, which this never does.
+        apply = env.get("MOBILITYEXPRESS_APPLY", "0") == "1"
+        self.read_only = not apply
         super().__init__(state_dir, None, env["MOBILITYEXPRESS_HOST"], [], 1, env.get("MOBILITYEXPRESS_REPIN", "0"),
-                         "MOBILITYEXPRESS_REPIN", (int(env.get("MOBILITYEXPRESS_PORT", "22")), *login, ""))
+                         "MOBILITYEXPRESS_REPIN", (int(env.get("MOBILITYEXPRESS_PORT", "22")), *login, ""), apply)
         self.cli = functools.partial(Cli, login=login)
         self.name = env["MOBILITYEXPRESS_AP"]
+        # Not the 60 s of a reading: a radio is off meanwhile.
+        self.writer = functools.partial(writer(self.name), login=login, timeout=10)
+        self._off = os.path.join(state_dir, "mobilityexpress-radio-off.json")     # there while a radio is turned off for a change
+        self._wants, self._live, self._texts = {}, {}, None
+        self._failed, self._watch, self._change_t = None, {}, 0
         self.count = accesspoint.Counters()
         self._bands, self._ssids, self._ssid_t = {}, {}, 0
         self._away, self._pause, self._why = None, 0, ""
@@ -207,10 +253,249 @@ class MobilityExpressBackend(accesspoint.AccessPoint, CliBackend):
     def read_config(self):
         raise NotImplementedError("an access point has no switch ports to compare")   # apply() never asks
 
+    # --- changing the radios ----------------------------------------------------------------------------------------
+    @property
+    def offers(self):
+        return self.features | {"radio"}         # so that a config saved without the radios' lines is asked for again
+
+    def keep(self, system_cfg):
+        return super().keep(system_cfg) + "".join(line + "\n" for line in system_cfg.split("\n")
+                                                  if radios_.KEPT.fullmatch(line.partition("=")[0]))
+
+    def adopt_guard(self, login, url=None):
+        return self.first.refusal(login, url, "MOBILITYEXPRESS_APPLY") if self.apply_enabled else None
+
+    def adopted(self):
+        super().adopted()
+        self._wants, self._texts, self._failed = {}, None, None
+        if self.apply_enabled:
+            self.first.adopted()
+
+    def forgotten(self):
+        super().forgotten()
+        self._wants, self._texts, self._failed = {}, None, None
+        if self.apply_enabled:
+            self.first.forgotten()
+
+    def tick(self):
+        super().tick()
+        if self._stale_since or self._away:
+            return
+        if not self.apply_enabled:
+            self._set_radios()
+            return
+        try:
+            self._see_up()
+            # What someone changed on the Mobility Express, or its restart undid: nothing is saved there.
+            if self._wants and not self.first.held and time.time() - self._change_t >= polled.REPAIR_EVERY \
+                    and self._todo(self._live)[0]:
+                self._set_radios()
+        except Exception as exc:                 # the main loop does not catch exceptions from tick()
+            log.info("%s: the radios were not checked: %s", self.name, exc)
+
+    def apply(self, system_cfg):
+        super().apply(system_cfg)
+        self._wants, odd = radios_.wants(system_cfg)
+        if self._watch and self._wants != self._watch["wants"]:
+            self._watch = {}
+        for line in odd:
+            log.info("%s: not understood, left as it is: %s", self.name, line)
+        return self._set_radios()
+
+    def _todo(self, live):
+        """({slot: {what: words}}, [why a radio is not changed]) of the radios that differ from the controller's config."""
+        todo, no = {}, []
+        for slot, want in sorted(self._wants.items()):
+            if slot not in live:
+                continue
+            diff = radios_.differs(slot, want, live[slot]) if want.on and live[slot].on else {}
+            why = radios_.refused(slot, want, live[slot]) if diff or not want.on or not live[slot].on else None
+            if why:
+                no.append(f"wifi{slot}: {why}")
+            elif diff:
+                todo[slot] = diff
+        return todo, no
+
+    def _say(self, how, todo, no):
+        lines = [f"wifi{slot}: {words}" for slot, diff in todo.items() for words in diff.values()] + no
+        news, self._texts = (how, lines) != self._texts, (how, lines)
+        for line in lines if news else ():
+            log.info("%s: %s: %s", self.name, how, line)
+        return news
+
+    def _set_radios(self):
+        """What apply() answers: see Backend.apply()."""
+        if not self._live and not self.apply_enabled:
+            return True                          # nothing read yet, and nothing would be sent
+        if not self._wants:
+            return True
+        try:
+            if self.apply_enabled:
+                self._live = asyncio.run(self._read_radios())
+            todo, no = self._todo(self._live)
+            if not self.apply_enabled:
+                if self._say("the controller asks for", todo, no):
+                    for slot in todo:
+                        for c in self._commands(slot):
+                            log.info("%s: MOBILITYEXPRESS_APPLY=0, not sent: %s", self.name, c)
+                return True
+            if self.first.held:
+                if todo or no:
+                    if self._say("HOLDING, the controller differs from the access point", todo, no):
+                        log.info("%s: set the radios in the controller as they are to start, or FIRST_PUSH=apply (%s)", self.name, self.docs)
+                    return lifecycle.HELD
+                log.info("%s: the controller's radio settings match; applying from now on", self.name)
+                self.first.release()
+            if no:
+                self._say("not changed", todo, no)
+                return False                     # all or nothing: the controller shows that its config is not running
+            if not todo:
+                self._write_record()
+                return True
+            if self._failed and self._failed[0] == self._wants and time.time() < self._failed[1]:
+                return False
+            self._say("changing", todo, no)
+            return self._change(todo)
+        except (asyncssh.Error, *polled.ERRORS) as exc:
+            log.info("%s: the radios were not changed (%s)", self.name, why(exc))
+        return None
+
+    def _commands(self, slot):
+        cmds = radios_.commands(self._bands[slot], self.name, slot, self._wants[slot], self._live[slot])
+        return [f"config {self._bands[slot]} disable {self.name}", *cmds, f"config {self._bands[slot]} enable {self.name}"]
+
+    async def _read_radios(self, cli=None):
+        if cli is None:
+            async with asyncio.timeout(clishell.ANSWER_MAX), self._login(self.cli) as cli:
+                return await self._read_radios(cli)
+        for slot in range(len(BANDS)):
+            if slot not in self._bands:
+                await self._radio(cli, slot)
+        return {slot: radios_.live(await cli.run(f"show ap config {band} {self.name}")) for slot, band in sorted(self._bands.items())}
+
+    def _change(self, todo):
+        self._change_t, old = time.time(), dict(self._live)
+        try:
+            for _ in range(2):                   # a new channel can have other power levels, so the power may need a second go
+                for slot in todo:
+                    band = self._bands[slot]
+                    asyncio.run(self._switch(band, radios_.commands(band, self.name, slot, self._wants[slot], self._live[slot])))
+                todo = self._settled()
+                if not todo:
+                    self._write_record()
+                    self._failed, self._texts = None, None
+                    self._watch = {"until": time.time() + UP_WITHIN, "old": old, "wants": dict(self._wants)}
+                    log.info("%s: the radios run the controller's settings, read back over a new connection", self.name)
+                    return True
+            log.info("%s: read back and not as asked: %s", self.name, "; ".join(w for d in todo.values() for w in d.values()))
+        except (asyncssh.Error, *polled.ERRORS) as exc:
+            log.info("%s: a change failed: %s", self.name, why(exc))
+        self._put_back(old)
+        return False
+
+    def _settled(self):
+        """What still differs once the changed radios had time to show it."""
+        for _ in range(LOOKS):
+            time.sleep(SETTLE)
+            self._live = asyncio.run(self._read_radios())
+            todo, no = self._todo(self._live)
+            if not todo and not no:
+                break
+        if no:
+            raise CliError("; ".join(no))
+        return todo
+
+    def _put_back(self, old):
+        self._failed = (dict(self._wants), time.time() + FAILED_FOR)
+        self._watch = {}
+        for slot, was in old.items():
+            try:
+                if asyncio.run(self._read_radios()).get(slot) == was:
+                    continue
+                asyncio.run(self._switch(self._bands[slot], radios_.back(self._bands[slot], self.name, slot, was)))
+                time.sleep(SETTLE)
+                now = asyncio.run(self._read_radios()).get(slot)
+                if now is None or (now.fixed, now.level_fixed) != (was.fixed, was.level_fixed) or was.fixed and now.channel != was.channel:
+                    raise CliError(f"it runs {now}")
+                log.info("%s: wifi%d has its old settings again; the controller's are tried again in %d min, or when they change",
+                         self.name, slot, FAILED_FOR // 60)
+            except (asyncssh.Error, *polled.ERRORS) as exc:
+                log.info("WARNING: %s: wifi%d could not be given its old settings (%s)", self.name, slot, why(exc))
+
+    async def _switch(self, band, commands):
+        """Turn a radio off, send the commands, turn it on again, whatever happens in between."""
+        with open(os.open(self._off + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
+            json.dump({"band": band}, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(self._off + ".tmp", self._off)
+        try:
+            async with self._login(self.writer) as cli:
+                try:
+                    async with asyncio.timeout(CHANGE_MAX):
+                        await cli.run(f"config {band} disable {self.name}")
+                        for c in commands:
+                            await cli.run(c)
+                finally:
+                    async with asyncio.timeout(CHANGE_MAX):
+                        await cli.run(f"config {band} enable {self.name}")
+        finally:
+            for wait in (0, 2, 5):               # over a new connection, as the first may be what failed
+                await asyncio.sleep(wait)
+                try:
+                    await self._turn_on()
+                    break
+                except (asyncssh.Error, *polled.ERRORS) as exc:
+                    log.info("WARNING: %s: a radio may be off (%s); turning it on is tried again", self.name, why(exc))
+
+    async def _turn_on(self):
+        """The radio an unfinished change may have left off. The note goes only once the radio is read to be on."""
+        try:
+            with open(self._off) as fh:
+                band = json.load(fh)["band"]
+        except FileNotFoundError:
+            return
+        async with asyncio.timeout(CHANGE_MAX), self._login(self.writer) as cli:
+            show = f"show ap config {band} {self.name}"
+            if not radios_.live(await cli.run(show)).on:
+                await cli.run(f"config {band} enable {self.name}")
+                if not radios_.live(await cli.run(show)).on:
+                    raise CliError("the radio stays off")
+        os.remove(self._off)
+
+    def _see_up(self):
+        """A changed radio that does not come up gets its old settings back."""
+        if not self._watch:
+            return
+        down = [r.name for r in self.air.radios if not r.up]
+        if not down:
+            self._watch = {}
+        elif time.time() > self._watch["until"]:
+            log.info("%s: %s did not come up within %d s of the change", self.name, ", ".join(down), UP_WITHIN)
+            self._put_back(self._watch["old"])
+
+    def locate(self, on):
+        command = f"config ap led-state flash {BLINK if on else 'disable'} {self.name}"
+        if not self.apply_enabled:
+            log.info("%s: MOBILITYEXPRESS_APPLY=0, not sent: %s", self.name, command)
+            return
+
+        async def send():
+            async with asyncio.timeout(clishell.ANSWER_MAX), self._login(self.writer) as cli:
+                await cli.run(command)
+        try:
+            asyncio.run(send())
+            log.info("%s: the LED %s", self.name, "blinks" if on else "is as before")
+        except (asyncssh.Error, *polled.ERRORS) as exc:
+            log.info("%s: the LED was not changed (%s)", self.name, why(exc))
+
+    # --- reading ----------------------------------------------------------------------------------------------------
     def read_state(self):
         if time.time() < self._pause:
             raise CliError(f"{self._why}; the next try is in {int(self._pause - time.time())} s")
         try:
+            if os.path.exists(self._off):
+                asyncio.run(self._turn_on())
             got = asyncio.run(self._collect())
         except LoginRefused as exc:
             self._pause, self._why = time.time() + LOGIN_PAUSE, str(exc)
@@ -237,6 +522,11 @@ class MobilityExpressBackend(accesspoint.AccessPoint, CliBackend):
                     raise
                 continue
             self._bands[slot] = band
+            try:
+                self._live[slot] = radios_.live(texts[0])
+            except ValueError as exc:
+                self._live.pop(slot, None)       # shown all the same, and not changed
+                log.debug("%s: wifi%d: %s", self.name, slot, exc)
             return radio(slot, *texts), band
         return None
 

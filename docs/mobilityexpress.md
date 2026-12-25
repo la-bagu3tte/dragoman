@@ -1,7 +1,8 @@
 # Cisco Mobility Express backend
 
-> **Read-only, and a starting point.** It shows the access points of a Cisco Mobility Express in the UniFi controller. It
-> never changes them. It has run on one Mobility Express with two access points.
+> **A starting point.** It shows the access points of a Cisco Mobility Express in the UniFi controller. With
+> `MOBILITYEXPRESS_APPLY=1` it also sets their radios' channel, width and power; that is off by default. It has run on one Mobility
+> Express with two access points.
 
 A Mobility Express is a wireless controller that runs on one of its own access points (Aironet 1800, 2800, 3800 and
 others). UniFi has no such device, only access points, so `DEVICE_BACKEND=mobilityexpress` shows **one access point**. Run one
@@ -58,13 +59,47 @@ The Cisco access points do not use the password of that WLAN. Any will do.
 
 An access point that is no longer joined to its Mobility Express goes offline in UniFi.
 
-## The controller's settings
+## Changing the radios
 
-Nothing the controller sends reaches the access points: not channels, power, WLANs, a blocked client, a restart or an
+Off by default: the agent logs the commands it would send, and sends none. `MOBILITYEXPRESS_APPLY=1` sends them. The login then has to be
+one that may change the Mobility Express.
+
+| In the controller | On the access point |
+|---|---|
+| channel, or Auto | `channel ap <name> <channel>`, or `global`: the Mobility Express chooses |
+| channel width, 5 GHz, **with a fixed channel** | `chan_width <name> 20`, `40` or `80` |
+| transmit power: Auto | `txPower ap <name> global`: the Mobility Express chooses |
+| transmit power: custom | the strongest of the access point's levels that is not above it (they are 3 dB apart) |
+| transmit power: High, Medium, Low | the highest level, 6 dB and 12 dB below it: this agent's choice |
+| Locate | the LED blinks, for an hour at most |
+
+- **A change cuts that radio for a moment**, as the Mobility Express takes these settings only while the radio is off. The other radio and
+  the other access points go on. A 5 GHz channel from 52 to 144 can stay silent for a minute or more first, listening for radar.
+- **With an automatic channel the width is not set**: the Mobility Express chooses both. UniFi may say 40 MHz while the radio runs 80.
+- **Back to Auto** keeps the power until the next automatic assignment, every 10 minutes by default, and can leave a 5 GHz radio at 20 MHz.
+  The width came back at the next assignment once, and another time not in two of them. If it does not, set the channel and width you want,
+  then Auto again.
+- **The first config after an adoption is held** until the controller's radio settings match the access point's (`docs/seed.md`).
+- **Refused, and logged:** turning a radio off, 160 MHz, and a channel the access point may not use. Nothing of that config is sent then.
+- **Nothing is saved.** The agent never sends `save config`, which would save everything else on the Mobility Express too. After a restart of
+  the Mobility Express the agent sets the radios again. Stop the agent and restart the Mobility Express, and its own settings are back.
+
+What it does so that a change does not leave an access point silent:
+
+- Settings are read back over a new connection. When they did not take, the radio gets its old ones, and the new ones are tried again after an
+  hour or when they change.
+- It writes down that a radio is off before it turns it off. If the session breaks or the agent is stopped in between, it turns the
+  radio on again, at its next start if need be.
+- The commands for one radio get 30 seconds. After that it is turned on again, whatever was not sent.
+- A changed radio that is not up after 5 minutes gets its old settings.
+- A radio turned off on the Mobility Express stays off.
+
+Nothing else the controller sends reaches the access points: not WLANs and their passwords, a minimum signal, a blocked client, a restart or an
 upgrade. The controller still offers them, and shows them as applied. They are not.
 
-`Cli.allowed` in `agent/mobilityexpress.py` is the full list of commands the agent can send: `show` commands, and
-`config paging disable`, which only affects its own session.
+`Cli.allowed` in `agent/mobilityexpress.py` is the full list of commands without `MOBILITYEXPRESS_APPLY=1`: `show` commands, and
+`config paging disable`, which only affects its own session. `writer()` has the ones that change something. Each has the access point's
+name in it.
 
 ## Proven, and not
 
@@ -77,5 +112,10 @@ channel and SSID.
   UniFi within a minute of that. Plugged in again, it was online in UniFi 40 seconds after it answered a ping. Meanwhile UniFi went on listing its
   clients.
 
-Not proven: other versions and models, 802.11ax, more than one WLAN, a radio that is off, a read-only login, and a
-stand-alone wireless LAN controller, whose command line is close to this one.
+Changing was tried on the AIR-CAP3702I only, from the controller to the radio: power, channel on both bands, a radar channel, 40 and 80 MHz,
+back to Auto, the LED, and a radio turned off (refused). The other access point's settings stayed as they were.
+
+Not proven: other versions and models, 802.11ax, more than one WLAN, a radio that is off, a read-only login, a stand-alone wireless LAN
+controller, whose command line is close to this one, and changing the access point that runs the Mobility Express or a dual-band radio
+(`802.11-abgn`). A broken session, an agent stopped while a radio is off, and a radio that does not come up are tested against a
+stand-in only.

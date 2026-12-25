@@ -28,7 +28,7 @@ These exist; each guide says what it has run on.
 | `netgear_nsdp` | Netgear ProSAFE Plus (GS108PEv2, GS116Ev2, JGS516PE; JGS516PE untested) | `netgear_nsdp.py` | `docs/netgear-nsdp.md` |
 | `snmp` | others, read-only; a Netgear GS348T can be changed | `snmp.py`, `gs348t.py` | `docs/snmp.md`, `docs/gs348t.md` |
 | `engenius` | EnGenius Private Cloud (EPC) APs, read-only | `engenius.py` | `docs/engenius.md` |
-| `mobilityexpress` | an access point of a Cisco Mobility Express, read-only | `mobilityexpress.py` | `docs/mobilityexpress.md` |
+| `mobilityexpress` | an access point of a Cisco Mobility Express; only its radios can be changed | `mobilityexpress.py`, `mobilityexpress_radio.py` | `docs/mobilityexpress.md` |
 
 ## The interface
 
