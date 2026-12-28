@@ -1,0 +1,34 @@
+# Netgear GS308Ev4 backend
+
+> **A starting point, read-only.** It has run on one real GS308Ev4 on firmware V1.0.1.3. It never changes the switch.
+
+`DEVICE_BACKEND=netgear_web` shows a Netgear GS308Ev4 in the controller, through its web page: it has no SNMP, API or command line.
+Use `examples/netgear_web.env`, with `NETGEAR_WEB_PW` in the secrets file. Name the port that leads to your router in
+`NETGEAR_WEB_UPLINK`: the switch shows nothing the agent could tell it from.
+
+It reports link, speed, duplex, port names, and the bytes and CRC errors of each port, so the controller shows traffic rates. The switch
+has no MAC table, LLDP, packet counters or uptime on its page. So the controller cannot say which client is on which port, and the uptime
+it shows is the agent's.
+
+- **The agent logs in about every 30 seconds for two seconds**, and logs out. The switch lets a few users in at a time (four on the one tried;
+  Settings, "HTTP Configuration"), so you can stay on its page.
+- **Only a hash of the password crosses the network**, but over plain HTTP, and so does the session cookie. Use a password that is used
+  nowhere else, and keep the switch's address in a management network.
+- **After a refused login the agent waits ten minutes**, as the switch locks the login after wrong passwords. While it says that it is
+  locked, the agent sends no password.
+
+## VLANs
+
+The controller is offered none, and its config is only compared and logged. Of the switch's five VLAN modes the agent reads two:
+
+| Mode on the switch | Read as |
+|---|---|
+| Basic 802.1Q VLAN | an Access port: untagged in its VLAN. A Trunk port: tagged in all VLANs, nothing untagged, as the manual has it |
+| No VLANs | every port untagged in VLAN 1 |
+| Advanced 802.1Q VLAN, Basic and Advanced Port-Based VLAN | not read, and the log says so. The rest works |
+
+## What it has run on
+
+A GS308Ev4 on V1.0.1.3 with four ports up, in Basic 802.1Q mode: model, link, speed, names, counters over 4 GB and VLANs were read, and
+compared with the switch's own page. Not tried: newer firmware, a port that is off or at half duplex, and other models. A GS108Ev4 has the same
+pages in [py-netgear-plus](https://github.com/foxey/py-netgear-plus)'s captures.
