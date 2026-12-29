@@ -454,6 +454,9 @@ SPEC = [
             "would send."),
     Setting("HORACO_READ_ONLY", "0", "horaco", flag,
             "`1` only shows the switch: the controller is offered no VLANs, and its config is compared and logged."),
+    Setting("HORACO_SHOW_VLANS", "0", "horaco", flag,
+            "`1` with `HORACO_READ_ONLY=1` tells the controller that the switch has VLANs, so its record can hold the VLANs of each port. "
+            "A VLAN changed there is only logged."),
     Setting("HORACO_STP", "0", "horaco", flag,
             "`1` lets the controller set spanning tree: on or off, the bridge priority and edge ports. The switch passes nothing on for "
             "half a minute when it starts (`docs/horaco.md`, \"Spanning tree\")."),

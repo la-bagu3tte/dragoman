@@ -255,6 +255,7 @@ the two differ or when the code reads a variable that is not in it.
 | `HORACO_PROTECT` | unset | horaco | Ports the agent must never change, e.g. `3,5-7`: a config that would change anything on one is refused whole (`docs/horaco.md`, "Where the agent may run"). |
 | `HORACO_APPLY` | `0` | horaco | `1` applies the translated config, on the switches it was tested on (`docs/horaco.md`); `0` only logs what it would send. |
 | `HORACO_READ_ONLY` | `0` | horaco | `1` only shows the switch: the controller is offered no VLANs, and its config is compared and logged. |
+| `HORACO_SHOW_VLANS` | `0` | horaco | `1` with `HORACO_READ_ONLY=1` tells the controller that the switch has VLANs, so its record can hold the VLANs of each port. A VLAN changed there is only logged. |
 | `HORACO_STP` | `0` | horaco | `1` lets the controller set spanning tree: on or off, the bridge priority and edge ports. The switch passes nothing on for half a minute when it starts (`docs/horaco.md`, "Spanning tree"). |
 | `HORACO_ALLOW_REBOOT` | `0` | horaco | `1` lets the controller's Restart restart the switch. |
 | `RTLP_HOST` | required | rtlplayground | The switch's management address. |
