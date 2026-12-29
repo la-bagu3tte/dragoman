@@ -434,6 +434,9 @@ SPEC = [
             "Its password. Only a hash of it is sent, but over plain HTTP; keep it in an env file.", secret=True, required=True),
     Setting("NETGEAR_WEB_UPLINK", None, "netgear_web", integer(1, 48),
             "Port number of the uplink. The switch shows nothing the agent could tell it from.", required=True),
+    Setting("NETGEAR_WEB_SHOW_VLANS", "0", "netgear_web", flag,
+            "`1` tells the controller that the switch has VLANs, so its record can hold the VLANs of each port. A VLAN "
+            "changed there is only logged."),
     # Horaco backend
     Setting("HORACO_HOST", None, "horaco", host, "The switch's management address.", required=True),
     Setting("HORACO_PORT", "80", "horaco", integer(1, 65535), "The port of its web page (HTTP only)."),

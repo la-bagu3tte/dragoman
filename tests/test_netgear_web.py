@@ -12,6 +12,7 @@ from unittest import mock
 import tests.util
 import netgear_web
 import portcfg
+import seed
 import settings
 from tests.test_portcfg import cfg
 
@@ -134,6 +135,25 @@ class NetgearWeb(unittest.TestCase):
         self.change("/vlan.cgi", "id='vlanMod' value=\"0\"", "id='vlanMod' value=\"4\"")
         with self.assertRaisesRegex(ValueError, "Advanced 802.1Q VLAN"):
             self.backend.read_config()
+
+    def test_vlans_are_claimed_only_when_asked_for(self):
+        nets = {1: "n1", 10: "n10", 20: "n20", 30: "n30", 40: "n40", 50: "n50"}
+        for on, caps, seeded in (("0", 0, {1, 2, 3, 4, 5}), ("1", 6, set(range(1, 9)))):
+            with self.subTest(on):
+                backend, self.switch.seen = self.make(NETGEAR_WEB_SHOW_VLANS=on), []
+                self.assertEqual(backend.capabilities()["switch_caps"]["vlan_caps"], caps)
+                backend.seeder, puts = seed.Seeder(mock.Mock(), "74:83:c2:00:00:33"), []
+                backend.seeder.c.device.return_value = {"_id": "d1", "adopted": True}
+                backend.seeder.c.networks.return_value = nets
+                backend.seeder.c.update_device.side_effect = lambda _, body: puts.append(body)
+                self.assertIs(backend.apply(cfg()), True)
+                ports = {o["port_idx"]: o for o in puts[0]["port_overrides"]}
+                self.assertEqual(set(ports), seeded)
+                self.assertEqual((ports[1]["native_networkconf_id"], ports[1]["tagged_vlan_mgmt"]), ("n30", "block_all"))
+                if on == "1":
+                    self.assertEqual((ports[8]["forward"], ports[8]["native_networkconf_id"], ports[8]["tagged_vlan_mgmt"]), ("customize", "", "auto"))
+                self.assertEqual({p for p in self.switch.seen if p.startswith("POST")}, {"POST /login.cgi", "POST /logout.cgi"})
+        self.assertEqual(netgear_web.NetgearWebBackend.features, {"device-ssh"})
 
     def test_a_config_is_only_compared(self):
         for mode in ("3", "4"):       # 4 is a mode that is not read

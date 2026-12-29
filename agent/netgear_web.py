@@ -218,6 +218,8 @@ class NetgearWebBackend(PolledBackend):
     def __init__(self, state_dir, mac=None):
         super().__init__(state_dir, mac, os.environ["NETGEAR_WEB_HOST"], [], int(os.environ["NETGEAR_WEB_UPLINK"]), False, False, "")
         self.web = Web(self.host, int(os.environ.get("NETGEAR_WEB_PORT", "80")), os.environ["NETGEAR_WEB_PW"])
+        if os.environ.get("NETGEAR_WEB_SHOW_VLANS") == "1":   # the controller refuses a trunk's VLANs for a switch that does not claim them
+            self.features = self.features | {"vlan-access", "vlan-tagging"}
 
     def _found(self, page):
         """The ports of the dashboard, checked against the settings and, the first time, logged."""

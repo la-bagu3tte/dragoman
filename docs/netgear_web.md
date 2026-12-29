@@ -19,7 +19,16 @@ it shows is the agent's.
 
 ## VLANs
 
-The controller is offered none, and its config is only compared and logged. Of the switch's five VLAN modes the agent reads two:
+The VLANs of a port are the controller's own setting: it never takes them from a switch, so after adoption every port there has the
+defaults. Two settings show the switch's own:
+
+- **`CONTROLLER_URL`** and its login ([seed.md](seed.md)): the agent writes the ports as they are on the switch into the controller.
+  This is enough for Access ports.
+- **`NETGEAR_WEB_SHOW_VLANS=1`**, for Trunk ports too: the agent then claims VLANs, without which the controller refuses a port with
+  no untagged VLAN. The price is a control that does nothing: a VLAN changed in the controller looks applied there and is only
+  logged here.
+
+The controller's config is only compared and logged, never sent. Of the switch's five VLAN modes the agent reads two:
 
 | Mode on the switch | Read as |
 |---|---|
