@@ -1,7 +1,7 @@
 # Netgear GS308Ev4 backend
 
 > **Showing works. Changing is a starting point**, and off by default. It has run on one real GS308Ev4 on firmware V1.0.1.3, where an unused
-> port was changed from UniFi Network 10.6.111. The undo and a new VLAN have run against an emulated switch only.
+> port was changed from UniFi Network 10.6.111. The undo has run against an emulated switch only.
 
 `DEVICE_BACKEND=netgear_web` shows a Netgear GS308Ev4 in the controller, through its web page: it has no SNMP, API or command line.
 Use `examples/netgear_web.env`, with `NETGEAR_WEB_PW` in the secrets file. Name the port that leads to your router in
@@ -61,9 +61,15 @@ with tagged ones, which is the controller's default for a port, or a trunk with 
 - another VLAN mode: the agent never changes the mode, as that deletes every VLAN. Choose Basic 802.1Q VLAN on the switch's page
 - a link aggregation that has a link, and VLAN ids above 4093
 
-The switch has one form for the VLANs of all ports. So the agent reads the page again before it sends, and sends nothing when somebody
-changed it in the meantime. Afterwards it reads the settings back, and when they are not right it writes the old ones back. The page asks you
-to wait after a change of a port that has a link: its name or state may interrupt that link for a moment.
+The switch has one form for the VLANs of all ports, and one for all settings of a port. So the agent reads the pages again before each form,
+and sends nothing when somebody changed the switch since the comparison. Afterwards it reads back what it sent. When that is not right:
+
+- it puts back only the settings it sent, and none that somebody changed since. What happens on other ports undoes nothing
+- in another VLAN mode, or with a link aggregation, it sends nothing more and logs the old settings
+- when the switch refuses the login just then, as with too many users, the agent looks again after the pause and undoes the change only if it
+  did not work. Until then it sends nothing else. A restart of the agent forgets this
+
+The page asks you to wait after a change of a port that has a link: its name or state may interrupt that link for a moment.
 
 Not translated: speeds, rate limits, flow control (they stay as they are), loop prevention, IGMP snooping, link aggregation, Restart.
 
@@ -72,6 +78,8 @@ Not translated: speeds, rate limits, flow control (they stay as they are), loop 
 A GS308Ev4 on V1.0.1.3 with four ports up, in Basic 802.1Q mode: model, link, speed, names, counters over 4 GB and VLANs were read, and
 compared with the switch's own page. From the controller, a port without a link got another VLAN, became a trunk, got a name, was switched
 off and on, and got its old settings back. Each change was on the switch 18 to 40 seconds later, and the other ports kept their settings.
+The agent also made a new VLAN there, without the controller: it read back in 8 seconds, every port kept its settings, and the switch and two
+machines on its trunk ports answered every ping. It was deleted again with a script, not by the agent.
 
-Not tried: changing a port that has a link, a new VLAN, the undo, newer firmware, a port at half duplex, and other models. A GS108Ev4 has the same
-pages in [py-netgear-plus](https://github.com/foxey/py-netgear-plus)'s captures.
+Not tried: changing a port that has a link, the undo (tested against a stand-in only), newer firmware, a port at half duplex, and other
+models. A GS108Ev4 has the same pages in [py-netgear-plus](https://github.com/foxey/py-netgear-plus)'s captures.

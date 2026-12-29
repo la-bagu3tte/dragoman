@@ -6,7 +6,7 @@
            name, on or off). Otherwise _request() refuses, before it connects, everything but the login, the logout and those pages
   safety   the switch keeps a change at once, and turning it off does not undo it. So the uplink and the ports in NETGEAR_WEB_PROTECT
            never change, no VLAN is deleted, the VLAN mode is never touched (that deletes every VLAN), nothing is sent when the pages
-           changed since they were compared, and what does not read back right is written back
+           changed since they were compared, and of a change that does not read back right only its own settings are written back
   login    HTTP only: the MD5 of the password mixed with a number from the login page. The switch lets a few users in at a time and
            locks the login for a while after wrong passwords, so the agent logs out after every visit and waits after a refused one
 """
@@ -42,6 +42,7 @@ PAGE_MAX = 1024 * 1024   # bytes of one page; the real ones are up to 32 KB
 PORT_MAX = 48
 VLAN_TOP, NAME_MAX = 4093, 16     # the highest VLAN id and the longest port name its forms take
 AUTO, OFF = "1", "2"              # of a port's Speed: negotiated, and switched off
+FORM = ("Speed", "portName", "flowCtr", "ingressRate", "egressRate")      # what the form of a port has, by its names on the page
 TRUNK = (None, portcfg.ALL)       # (native, tagged) of its Trunk; its Access is (VLAN, nothing)
 ODD = (*polled.ERRORS, LookupError)
 MODES = {"0": "no VLANs", "1": "Basic Port-Based VLAN", "2": "Advanced Port-Based VLAN", "3": "Basic 802.1Q VLAN",
@@ -251,29 +252,43 @@ class Raw(NamedTuple):
     members: dict       # {port: (native, tagged)}
     vlans: frozenset
     lag: bool           # a link aggregation has a link
+    keys: dict          # {page: the hash its next form needs}
+
+    def cells(self):
+        """What a push may change, one by one: {("vlan", port): (native, tagged), ("speed", port): .., ("name", port): .., ("has", id): True}."""
+        out = {("vlan", i): m for i, m in self.members.items()}
+        for i, p in enumerate(self.ports, 1):
+            out["speed", i], out["name", i] = p.get("Speed"), portcfg.clean_name(p.get("portName"))
+        return {**out, **{("has", v): True for v in self.vlans}}
 
     def settings(self):
-        """What a push may change, to compare."""
-        return self.mode, self.members, [(p.get("Speed"), p.get("portName")) for p in self.ports]
+        """Everything a form is made from, to compare."""
+        return self.mode, self.lag, self.vlans, self.members, [[p.get(k) for k in (*FORM, "priority")] for p in self.ports]
 
 
 def raw_of(dashboard, vlan, ports):
     members, vlans = vlans_of(vlan, len(ports))
     states = [a.get("value") for a in dashboard.inputs if re.fullmatch(r"lag_[0-9]+_state", a.get("id", ""))]
-    return Raw(vlan.value("vlanMod"), ports, members, vlans, any(s != "Link Down" for s in states))
+    return Raw(vlan.value("vlanMod"), ports, members, vlans, any(s != "Link Down" for s in states),
+               {"8021qBasic.cgi": vlan.value("hash"), "port_status.cgi": dashboard.value("hash")})
+
+
+def unfit(raw):
+    """Why nothing may be sent to the switch at all, in words, or ""."""
+    if raw.mode != "3":
+        return f"the switch is in the VLAN mode {MODES.get(raw.mode, raw.mode)}: choose {MODES['3']} on its page"
+    return "the switch has a link aggregation, which the agent does not manage" if raw.lag else ""
 
 
 def refusals(want, live, raw, uplink, protect=frozenset()):
     """Why `want` must not be sent, in words; empty when it may be."""
     out = portcfg.no_link(uplink, {i for i, p in enumerate(raw.ports, 1) if speed_of(p.get("LinkedSpeed"))[0]}, "NETGEAR_WEB_UPLINK")
     out += portcfg.protected(want, live, {uplink}, "NETGEAR_WEB_UPLINK") + portcfg.protected(want, live, protect, "NETGEAR_WEB_PROTECT")
-    if raw.mode != "3":
-        return out + [f"the switch is in the VLAN mode {MODES[raw.mode]}: choose {MODES['3']} on its page"]
-    lacks = sorted({k for p in raw.ports for k in ("Speed", "portName", "flowCtr", "ingressRate", "egressRate") if k not in p})
+    if unfit(raw):
+        return [*out, unfit(raw)]
+    lacks = sorted({k for p in raw.ports for k in FORM if k not in p})
     if lacks:
         out.append(f"the page does not show {', '.join(lacks)} of every port, which its form would then change")
-    if raw.lag:
-        out.append("the switch has a link aggregation, which the agent does not manage")
     neither = [i for i, p in want.ports.items() if (p.native, p.tagged) != TRUNK and (p.native is None or p.tagged)]
     if neither:
         out.append(f"ports {neither}: this switch has only ports with one untagged VLAN and nothing tagged, and ports with every VLAN tagged "
@@ -284,21 +299,38 @@ def refusals(want, live, raw, uplink, protect=frozenset()):
     return out
 
 
-def moves(raw, members, vlans, ports):
-    """[(page, form without its hash)] that give the switch these VLANs as well, these members and {port: (Speed, name)}. VLANs come
-    first, so a port never moves to one that is not there."""
-    ops = [("8021qBasic.cgi", {"page": "vlanCfg", "Action": "Apply", "VLAN_ID": v, "vlanNum": len(raw.vlans) + n, "VLAN_NAME": f"VLAN{v}"})
-           for n, v in enumerate(sorted(vlans - raw.vlans))]
-    if members != raw.members:
-        ops.append(("8021qBasic.cgi", {"page": "portCfg", **{f"port{i - 1}": "ALL" if members[i] == TRUNK else members[i][0]
-                                                             for i in sorted(members)}}))
-    for i, p in enumerate(raw.ports, 1):
-        speed, name = ports[i]
-        if (speed, name) != (p["Speed"], p["portName"]):
-            # The form has every setting of the port. The page shows a priority only in port-based QoS, and sends 0 otherwise.
-            ops.append(("port_status.cgi", {f"port{i}": "checked", "SPEED": speed, "FLOW_CONTROL": p["flowCtr"], "DESCRIPTION": name,
-                                            "IngressRate": p["ingressRate"], "EgressRate": p["egressRate"], "priority": p.get("priority", "0")}))
-    return ops
+def words(cells):
+    return ", ".join(f"VLAN {i}" if kind == "has" else f"port {i} ({kind})" for kind, i in sorted(cells))
+
+
+def told(cell, value):
+    kind, i = cell
+    if kind == "vlan":
+        return f"port {i} {'trunk' if value == TRUNK else f'VLAN {value[0]}'}"
+    return f"port {i} {kind} {value or ''!r}"
+
+
+def steps(new):
+    """The cells in `new` as one {cell: value} per form. VLANs come first, so a port never moves to one that is not there."""
+    out = [{c: True} for c in sorted(c for c in new if c[0] == "has")]
+    out.append({c: v for c, v in new.items() if c[0] == "vlan"})
+    out += [{c: v for c, v in new.items() if c[0] in ("speed", "name") and c[1] == i} for i in sorted({i for _, i in new})]
+    return [s for s in out if s]
+
+
+def form_of(step, now):
+    """(page, form) for one of steps(). All the form says besides is what the switch has `now`."""
+    kind, i = next(iter(step))
+    if kind == "has":
+        return "8021qBasic.cgi", {"page": "vlanCfg", "Action": "Apply", "VLAN_ID": i, "vlanNum": len(now.vlans), "VLAN_NAME": f"VLAN{i}"}
+    if kind == "vlan":
+        members = {port: step.get(("vlan", port), m) for port, m in sorted(now.members.items())}
+        return "8021qBasic.cgi", {"page": "portCfg", **{f"port{port - 1}": "ALL" if m == TRUNK else m[0] for port, m in members.items()}}
+    p = now.ports[i - 1]
+    # The form has every setting of the port. The page shows a priority only in port-based QoS, and sends 0 otherwise.
+    return "port_status.cgi", {f"port{i}": "checked", "SPEED": step.get(("speed", i), p["Speed"]), "FLOW_CONTROL": p["flowCtr"],
+                               "DESCRIPTION": step[("name", i)] or "" if ("name", i) in step else p["portName"],
+                               "IngressRate": p["ingressRate"], "EgressRate": p["egressRate"], "priority": p.get("priority", "0")}
 
 
 class NetgearWebBackend(PolledBackend):
@@ -313,6 +345,7 @@ class NetgearWebBackend(PolledBackend):
         self.web = Web(self.host, int(os.environ.get("NETGEAR_WEB_PORT", "80")), os.environ["NETGEAR_WEB_PW"], apply)
         self.protect = portcfg.port_numbers(os.environ.get("NETGEAR_WEB_PROTECT", ""))
         self._raw = None
+        self._open = None      # (the cells as they should become, {cell: (before, sent)}) of a push not known to have worked or be undone
         # The controller refuses a trunk's VLANs for a switch that does not claim them.
         if apply or os.environ.get("NETGEAR_WEB_SHOW_VLANS") == "1":
             self.features = self.features | {"vlan-access", "vlan-tagging"}
@@ -376,74 +409,152 @@ class NetgearWebBackend(PolledBackend):
     def refused(self, want, live):
         return refusals(want, live, self._raw, self.uplink, self.protect)
 
-    def _operations(self, want):
-        raw, ports = self._raw, {}
-        for i, p in enumerate(raw.ports, 1):
-            w, speed, name = want.ports[i], p["Speed"], p["portName"]
+    def _goal(self, want):
+        """The cells to change for `want`."""
+        goal = {("has", v): True for v in want.vlans - self._raw.vlans}
+        for i, p in enumerate(self._raw.ports, 1):
+            w = want.ports[i]
+            if (w.native, w.tagged) != self._raw.members[i]:
+                goal["vlan", i] = w.native, w.tagged
             if w.enabled == p["off"]:
-                speed = AUTO if w.enabled else OFF
-            if w.name != portcfg.clean_name(name):
-                name = w.name or ""
-            ports[i] = speed, name
-        return moves(raw, {i: (p.native, p.tagged) for i, p in want.ports.items()}, want.vlans, ports)
+                goal["speed", i] = AUTO if w.enabled else OFF
+            if w.name != portcfg.clean_name(p["portName"]):
+                goal["name", i] = w.name
+        return goal
 
-    def _send(self, ops):
-        """Whether anything was sent: not when the switch no longer has the settings `ops` were made from. The form with the VLANs has
-        those of every port, so it would undo what somebody just changed on the page."""
+    def _send(self, new, was, sent, whole=None):
+        """Send the cells in `new`, noting each in `sent` as (before, sent) first. A form also has settings that are not to change, so the
+        pages are read again before each. False, and nothing sent, when the switch no longer has the settings in `whole`; ValueError when
+        a cell is no longer as in `was`, which is somebody else's change."""
         with self.web.visit() as get:
-            if self._read_raw(get).settings() != self._raw.settings():
-                log.info("translator: somebody changed %s in the meantime; nothing sent, compared again later", self.host)
-                return False
-            for page, form in ops:
+            for step in steps(new):
+                now = self._read_raw(get)
+                if whole and now.settings() != whole.settings():
+                    log.info("translator: somebody changed %s in the meantime; nothing sent, compared again later", self.host)
+                    return False
+                whole, cells = None, now.cells()      # only before the first form
+                if unfit(now):
+                    raise ValueError(unfit(now))
+                if all(cells.get(c) == v for c, v in step.items()):
+                    continue
+                theirs = [c for c in step if cells.get(c) != was.get(c)]
+                if theirs:
+                    raise ValueError(f"somebody changed {words(theirs)} in the meantime")
+                page, form = form_of(step, now)
                 log.info("  %s %s", page, encoded(form))
-                key = get("vlan.cgi" if page == "8021qBasic.cgi" else "dashboard.cgi").value("hash")
-                self.web.send(page, {"hash": key, **form})
+                sent.update({c: (was.get(c), v) for c, v in step.items()})
+                self.web.send(page, {"hash": now.keys[page], **form})
         return True
 
     def push(self, want, live):
         if not self.apply_enabled:
             raise AssertionError("not sent (NETGEAR_WEB_APPLY=0)")
-        raw = self._raw
+        raw, sent, failed = self._raw, {}, ""
         no = self.refused(want, live)
         if no:
             log.info("translator: NOT SENT to %s: %s", self.host, "; ".join(no))
             return False
-        ops = self._operations(want)
-        log.info("translator: %d writes for %s", len(ops), self.host)
+        goal = self._goal(want)
+        log.info("translator: %d writes for %s", len(steps(goal)), self.host)
         try:
-            try:
-                if not self._send(ops):
-                    return None
-            except OSError as exc:      # it may have done it and closed the connection instead of an answer, as at a logout
-                log.info("translator: %s broke off (%s); reading what it has now", self.host, exc)
-            left = self.differs(want, CONFIRM)
+            if not self._send(goal, raw.cells(), sent, raw):
+                return None
         except ODD as exc:
-            left = f"a write failed: {exc}"
-        if not left:
+            if not sent:
+                log.info("translator: %s: %s; nothing was sent", self.host, exc)
+                return None
+            if isinstance(exc, OSError):      # it may have done it and closed the connection instead of an answer, as at a logout
+                log.info("translator: %s broke off (%s); reading what it has now", self.host, exc)
+            else:
+                failed = f"a write failed: {exc}"
+        self._open = goal, sent
+        try:
+            failed = failed or self._missing(CONFIRM)
+        except PermissionError as exc:
+            self._later(exc)
+            return None
+        if not failed:
+            self._open = None
             return True
-        log.info("translator: NOT CONFIRMED on %s (%s); writing the old settings back", self.host, left)
-        return self._undo(raw)
+        log.info("translator: NOT CONFIRMED on %s (%s); writing the old settings back", self.host, failed)
+        return self._undo()
 
-    def _undo(self, raw):
-        """False once the switch runs its settings from before the push again, None when that is not known. A new VLAN stays: no port
-        but the trunks is in it."""
-        old = {i: (p["Speed"], p["portName"]) for i, p in enumerate(raw.ports, 1)}
-        end, sent = time.monotonic() + CONFIRM, False
+    def _missing(self, seconds):
+        """What the switch does not have of the open push after so many seconds, in words. Other settings are not this push's matter.
+        PermissionError when it lets nobody in: that lasts longer."""
+        end = time.monotonic() + seconds
         while True:
             try:
                 self.read_config()
-                if self._raw.settings() == raw.settings():
-                    log.info("translator: %s runs its settings from before the change again", self.host)
-                    return False
-                if not sent:
-                    sent = self._send(moves(self._raw, raw.members, frozenset(), old))
-                    continue
+                cells = self._raw.cells()
+                left = words(c for c, v in self._open[0].items() if cells.get(c) != v)
+                if not left:
+                    return ""
+                left += " not as sent"
+            except PermissionError:
+                raise
             except ODD as exc:
-                log.info("translator: undoing on %s: %s", self.host, exc)
+                left = str(exc)
             if time.monotonic() >= end:
-                log.info("WARNING: the old settings of %s are not confirmed, and turning it off and on does not bring them back: compare "
-                         "its page. Before the change: %s", self.host, "; ".join(
-                             f"port {i} {'trunk' if m == TRUNK else f'VLAN {m[0]}'}, name {old[i][1]!r}, speed {old[i][0]}"
-                             for i, m in raw.members.items()))
-                return None
+                return left
             time.sleep(2)
+
+    def _later(self, exc):
+        log.info("translator: %s: %s. Whether the change worked is not known; tried again when the switch lets the agent in", self.host, exc)
+
+    def unsettled(self):
+        if not self._open:
+            return False
+        try:
+            left = self._missing(0)
+        except PermissionError:
+            return True
+        if left:
+            self._undo()
+        else:
+            log.info("translator: %s has the earlier change", self.host)
+            self._open = None
+        return self._open is not None
+
+    def _undo(self):
+        """Put back what the open push sent, and nothing else. False once that is read back; None when it is not known, or when somebody
+        changed one of those settings since, which stays. A new VLAN stays too: no port but the trunks is in it."""
+        sent = {c: v for c, v in self._open[1].items() if c[0] != "has"}
+        end, again = time.monotonic() + CONFIRM, {}
+        while True:
+            try:
+                self.read_config()
+                if unfit(self._raw):
+                    raise ValueError(unfit(self._raw))
+                cells = self._raw.cells()
+                back = {c: old for c, (old, new) in sent.items() if cells.get(c) == new != old}
+                theirs = [c for c, pair in sent.items() if cells.get(c) not in pair]
+                if not back:
+                    self._open = None
+                    if theirs:
+                        log.info("translator: somebody changed %s of %s since; left as it is", words(theirs), self.host)
+                        return None
+                    log.info("translator: %s has the settings from before the change again", self.host)
+                    return False
+                gone = {m[0] for (kind, _), m in back.items() if kind == "vlan" and m != TRUNK} - self._raw.vlans
+                if gone:
+                    raise ValueError(f"it no longer has the VLANs {sorted(gone)}")
+                if not again:
+                    self._send(back, cells, again)
+                    continue
+                wrong = ValueError(f"{words(back)} not as before")
+            except PermissionError as exc:
+                self._later(exc)
+                return None
+            except ODD as exc:
+                wrong = exc
+                if isinstance(exc, OSError):      # it may not have got there: looked at, and sent again if need be
+                    again = {}
+            if time.monotonic() >= end:
+                break
+            time.sleep(2)
+        if not isinstance(wrong, OSError):      # it answers, so trying for ever would not help; without an answer unsettled() goes on
+            self._open = None
+        log.info("WARNING: the old settings of %s are not confirmed (%s), and turning it off and on does not bring them back: compare its "
+                 "page. Before the change: %s", self.host, wrong, "; ".join(told(c, old) for c, (old, _) in sorted(sent.items())))
+        return None

@@ -193,7 +193,7 @@ SPEC = [
             "MikroTik, `docs/routeros.md`), `swos` (a MikroTik on SwOS Lite, `docs/swos.md`), "
             "`swos_full` (a MikroTik on full SwOS, `docs/swos_full.md`), "
             "`tplink` (a TP-Link Easy Smart, `docs/tplink.md`), `zyxel` (a Zyxel GS1200, `docs/zyxel.md`), "
-            "`netgear_web` (a Netgear GS308Ev4, read-only, `docs/netgear_web.md`), `horaco` (a Horaco or the same switch under another brand, "
+            "`netgear_web` (a Netgear GS308Ev4, `docs/netgear_web.md`), `horaco` (a Horaco or the same switch under another brand, "
             "`docs/horaco.md`), `rtlplayground` (an RTL8372 or RTL8373 switch on RTLPlayground, `docs/rtlplayground.md`), "
             "`junos` (a Juniper EX or QFX, `docs/junos.md`), `fastiron` (a Brocade or Ruckus ICX, `docs/fastiron.md`), "
             "`edgeswitch` (a Ubiquiti EdgeSwitch, `docs/edgeswitch.md`), `sg200` (an eight-port Cisco SG200, read-only, "

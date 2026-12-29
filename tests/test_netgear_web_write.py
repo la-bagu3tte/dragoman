@@ -41,7 +41,22 @@ class Switch(web.Switch):
         self.answer = {}          # {page: what it answers instead of doing it}
         self.silent = False       # does what it is told and closes the connection
         self.deaf = False         # says yes and does nothing
+        self.then = {}            # {number of a form: called after it, before the answer}
         self.new_key()
+
+    def move(self, port, vlan):
+        """Somebody gives an Access port another VLAN on the page."""
+        self.change("/vlan.cgi", rf"(name='pot{port}BscQAcsVlanidTxt'[^>]*>)[^<]*", rf"\g<1>{vlan} - x")
+
+    def set(self, port, key, value):
+        """The same for a setting on the dashboard."""
+        head, *ports = self.pages["/dashboard.cgi"].split('<li class="list_item index_li">')
+        ports[port - 1], n = re.subn(rf'(class="{key}" value=)"[^"]*"', rf'\g<1>"{value}"', ports[port - 1])
+        assert n == 1, key
+        self.pages["/dashboard.cgi"] = '<li class="list_item index_li">'.join([head, *ports])
+
+    def add(self, vlan):
+        self.change("/vlan.cgi", "(?=<input type='hidden' id='vlanNum')", f"<span vid-3>{vlan}</span><span vnm-3 untrans>x</span>\n")
 
     def new_key(self):
         self.key += 1
@@ -92,11 +107,14 @@ class Handler(web.Handler):
         s.forms.append((self.path, form, text))
         said = s.answer.get(self.path)
         if said:
+            s.then.pop(len(s.forms), lambda: None)()
             return self.answer(said)
         if not s.deaf:
             (s.vlan_form if self.path == "/8021qBasic.cgi" else s.port_form)(form)
+        silent = s.silent
+        s.then.pop(len(s.forms), lambda: None)()
         s.new_key()
-        if s.silent:
+        if silent:
             self.close_connection = True
             return None
         return self.answer("<div>the page again</div>" if self.path == "/8021qBasic.cgi" else "SUCCESS")
@@ -112,6 +130,10 @@ class Write(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         self.before = dict(self.switch.pages)
+
+    def reset(self):
+        self.switch.pages, self.switch.forms, self.switch.full, self.switch.answer = dict(self.before), [], False, {}
+        self.switch.new_key()
 
     def make(self, released=True, **more):
         tmp = tempfile.TemporaryDirectory()
@@ -252,12 +274,147 @@ class Write(unittest.TestCase):
         self.assertIn("somebody changed", self.log)
         self.assertEqual((self.switch.forms, self.live(b)[5]), ([], 40))
 
+    def test_any_setting_changed_between_the_comparison_and_the_sending(self):
+        for what in (lambda s: s.set(3, "ingressRate", "4"), lambda s: s.set(3, "egressRate", "4"), lambda s: s.set(4, "flowCtr", "1"),
+                     lambda s: s.add(60)):
+            with self.subTest():
+                self.reset()
+                b = self.make()
+                read, changed = b.read_config, []
+
+                def then_somebody_else():
+                    live = read()
+                    if not changed:
+                        changed.append(what(self.switch))
+                    return live
+                b.read_config = then_somebody_else
+                self.assertIsNone(self.apply(b, cfg({3: 70}, names={3: "TV"}, vlans=(*VLANS, 70))))
+                self.assertIn("somebody changed", self.log)
+                self.assertEqual(self.switch.forms, [])
+                self.assertIs(self.apply(b, cfg({3: 70}, names={3: "TV"}, vlans=(*VLANS, 70))), True)
+                self.assertEqual(self.live(b)[3], 70)
+
+    def test_a_change_made_between_two_forms_stays(self):
+        b = self.make()
+        self.switch.then = {1: lambda: (self.switch.move(5, 40), self.switch.add(60)), 3: lambda: self.switch.set(3, "ingressRate", "4")}
+        self.assertIs(self.apply(b, cfg({3: 70}, names={3: "TV", 4: "PC"}, vlans=(*VLANS, 70, 80))), True)
+        self.assertEqual([f.get("vlanNum") for _, f, _ in self.switch.forms][:2], ["6", "8"])
+        self.assertEqual(self.live(b), {**PORTS, 3: 70, 5: 40})
+        self.assertEqual(self.switch.forms[3][1]["IngressRate"], "4")
+
+    def test_a_change_on_another_port_does_not_undo_a_good_one(self):
+        b = self.make(NETGEAR_WEB_PROTECT="2")
+        self.switch.then = {1: lambda: self.switch.move(2, 40)}
+        self.assertIs(self.apply(b, cfg({3: 10})), True)
+        self.assertEqual((len(self.switch.forms), self.live(b)), (1, {**PORTS, 2: 40, 3: 10}))
+
+    def test_an_undo_touches_only_what_the_agent_changed(self):
+        b = self.make(NETGEAR_WEB_PROTECT="2")
+
+        def somebody():
+            self.switch.move(2, 40)              # protected
+            self.switch.change("/vlan.cgi", "pot-mod='Trunk' name-3='port7'", "pot-mod='Access' name-3='port7'")      # the uplink
+            self.switch.set(4, "portName", "theirs")
+        self.switch.answer = {"/port_status.cgi": "ml548"}
+        self.switch.then = {2: somebody}
+        self.assertIs(self.apply(b, cfg({3: 10}, names={3: "TV"})), False)
+        self.assertEqual((self.live(b), b.read_config().ports[4].name), ({**PORTS, 2: 40, 8: 1}, "theirs"))
+
+    def test_an_undo_leaves_a_changed_port_that_somebody_changed_again(self):
+        b = self.make()
+        self.switch.answer = {"/port_status.cgi": "ml548"}
+        self.switch.then = {2: lambda: self.switch.move(3, 40)}
+        self.assertIsNone(self.apply(b, cfg({3: 10, 4: 20}, names={3: "TV"})))
+        self.assertEqual(self.live(b), {**PORTS, 3: 40})
+        self.assertIn("port 3", self.log)
+
+    def test_a_setting_that_somebody_changed_before_its_form_stays(self):
+        b = self.make()
+        self.switch.then = {1: lambda: self.switch.set(3, "portName", "theirs")}
+        self.assertIs(self.apply(b, cfg({3: 10}, names={3: "TV"})), False)
+        self.assertIn("somebody changed port 3 (name) in the meantime", self.log)
+        self.assertEqual((self.live(b), b.read_config().ports[3].name), (PORTS, "theirs"))
+        self.assertEqual({p for p, *_ in self.switch.forms}, {"/8021qBasic.cgi"})
+
+    def test_an_undo_needs_the_old_vlan(self):
+        b = self.make()
+        self.switch.answer = {"/port_status.cgi": "ml548"}
+        self.switch.then = {2: lambda: self.switch.change("/vlan.cgi", "<span vid-3>20</span>", "")}
+        self.assertIsNone(self.apply(b, cfg({2: 10}, names={2: "TV"})))
+        self.assertIn("no longer has the VLANs [20]", self.log)
+        self.assertEqual((len(self.switch.forms), b.unsettled()), (2, False))
+
+    def test_an_undo_sends_nothing_in_another_vlan_mode_or_with_an_aggregation(self):
+        for words, page, old, new in (("Advanced 802.1Q VLAN", "/vlan.cgi", "id='vlanMod' value=\"3\"", "id='vlanMod' value=\"4\""),
+                                      ("no VLANs", "/vlan.cgi", "id='vlanMod' value=\"3\"", "id='vlanMod' value=\"0\""),
+                                      ("aggregation", "/dashboard.cgi", "id='lag_1_state' value='Link Down'", "id='lag_1_state' value='Link Up'")):
+            with self.subTest(words):
+                self.reset()
+                b = self.make()
+                self.switch.answer = {"/port_status.cgi": "ml548"}
+                self.switch.then = {2: lambda: self.switch.change(page, old, new)}
+                self.assertIsNone(self.apply(b, cfg({3: 10}, names={3: "TV"})))
+                self.assertEqual(len(self.switch.forms), 2)
+                self.assertIn(words, self.log)
+                self.assertIn("port 3 VLAN 30", self.log)
+                self.assertFalse(b.unsettled())
+
+    def test_a_login_refused_before_anything_is_sent(self):
+        for full, wait in ((True, netgear_web.FULL), (False, netgear_web.REFUSED)):
+            with self.subTest(full=full):
+                b = self.make()
+                read = b.read_config
+
+                def then_no_login():
+                    live = read()
+                    self.switch.full, self.switch.wanted = full, None
+                    return live
+                with mock.patch.object(b, "read_config", then_no_login):
+                    self.assertIsNone(self.apply(b, cfg({3: 10})))
+                self.assertIn("nothing was sent", self.log)
+                self.assertNotIn("old settings", self.log)
+                self.assertEqual((self.switch.forms, b.web.wait, b.unsettled()), ([], wait, False))
+                self.switch.full, self.switch.wanted = False, netgear_web.digest("secret123", "1297427084")
+
+    def test_a_connection_that_breaks_during_the_undo(self):
+        b = self.make()
+        self.switch.answer = {"/port_status.cgi": "ml548"}
+
+        def breaks():
+            self.switch.deaf = self.switch.silent = True      # the undo's first form gets lost
+
+        def works():
+            self.switch.deaf = self.switch.silent = False
+        self.switch.then = {2: breaks, 3: works}
+        self.assertIs(self.apply(b, cfg({3: 10}, names={3: "TV"})), False)
+        self.assertEqual((len(self.switch.forms), self.live(b)), (4, PORTS))
+
+    def test_too_many_users_after_the_change(self):
+        for works in (True, False):
+            with self.subTest(works=works):
+                self.reset()
+                b = self.make()
+                self.switch.answer = {} if works else {"/port_status.cgi": "ml548"}
+                self.switch.then = {2: lambda: setattr(self.switch, "full", True)}
+                self.assertIsNone(self.apply(b, cfg({3: 10}, names={3: "TV"})))
+                self.assertIn("tried again", self.log)
+                self.switch.full = False
+                with self.assertLogs("dragoman", "INFO") as log:
+                    self.assertIsNone(b._reconcile(drift=True))              # the pause is not over
+                self.assertIn("earlier change to undo first", "".join(log.output))
+                b.web.until = 0
+                with self.assertLogs("dragoman", "INFO"):
+                    b._reconcile(drift=True)
+                self.assertFalse(b.unsettled())
+                self.assertEqual(self.live(b), {**PORTS, 3: 10} if works else PORTS)
+                self.assertEqual(len(self.switch.forms), 2 if works else 3)      # what worked is not undone
+
     def test_the_switch_says_no(self):
         b = self.make()
         self.switch.answer = {"/port_status.cgi": "ml548"}      # the VLANs are changed by then
         self.assertIs(self.apply(b, cfg({3: 10}, names={3: "TV"})), False)
         self.assertIn("the switch answered 'ml548'", self.log)
-        self.assertIn("runs its settings from before the change again", self.log)
+        self.assertIn("has the settings from before the change again", self.log)
         self.assertEqual([f.get("port2") for _, f, _ in self.switch.forms if f.get("page")], ["10", "30"])
         self.assertEqual(self.live(b), PORTS)
 
@@ -289,7 +446,8 @@ class Write(unittest.TestCase):
         b.read_config = gone
         self.assertIsNone(self.apply(b, cfg({3: 10})))
         self.assertIn("WARNING: the old settings of 127.0.0.1 are not confirmed", self.log)
-        self.assertIn("port 3 VLAN 30, name '', speed 1", self.log)
+        self.assertIn("Before the change: port 3 VLAN 30", self.log)
+        self.assertTrue(b.unsettled())
 
     def test_drift_is_put_right(self):
         b = self.make()
