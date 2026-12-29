@@ -217,6 +217,8 @@ class MobilityExpressBackend(accesspoint.AccessPoint, CliBackend):
             raise
         except asyncssh.Error as exc:
             raise ConnectionError(str(exc) or type(exc).__name__) from None
+        except TimeoutError as exc:
+            raise ConnectionError(str(exc) or clishell.ENDLESS) from None
         except CliError as exc:
             if GONE not in str(exc):
                 raise
@@ -239,7 +241,7 @@ class MobilityExpressBackend(accesspoint.AccessPoint, CliBackend):
         return None
 
     async def _collect(self):
-        async with self._login(self.cli) as cli:
+        async with asyncio.timeout(clishell.ANSWER_MAX), self._login(self.cli) as cli:
             general = fields(await cli.run(f"show ap config general {self.name}"))
             uptime = seconds(general.get("AP Up Time")) or 0
             load = fields(await cli.run(f"show ap stats system {self.name}"))

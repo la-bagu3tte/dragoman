@@ -12,6 +12,7 @@ from unittest import mock
 import tests.util  # noqa: F401  (puts agent/ on the path)
 import asyncssh
 
+import clishell
 import dragoman
 import mobilityexpress as me
 
@@ -98,7 +99,7 @@ class Controller:
     """An SSH server that answers as a Mobility Express does, in a thread with an event loop of its own."""
 
     def __init__(self, login=("reader", "secret")):
-        self.login, self.typed, self.logins, self.gone, self.full = login, [], 0, set(), False
+        self.login, self.typed, self.logins, self.gone, self.full, self.slow = login, [], 0, set(), False, 0
         self.loop, ready = asyncio.new_event_loop(), threading.Event()
 
         async def serve():
@@ -139,6 +140,7 @@ class Controller:
             p.stdout.write("\r\nWelcome to the Cisco Mobility Express command line interface.\r\n\n\r\n(Cisco Controller) >")
             while (cmd := await self._line(p)) is not None:
                 self.typed.append(cmd)
+                await asyncio.sleep(self.slow)
                 p.stdout.write("\r\n\r\n" + self._answer(cmd).replace("\n", "\r\n") + "\r\n(Cisco Controller) >")
         except (asyncssh.Error, OSError):
             pass
@@ -283,6 +285,15 @@ class Reading(unittest.TestCase):
         b.tick()                                # no pause: the password was never in question
         self.assertFalse(b.offline())
         self.assertEqual(self.wlc.logins, 1)
+
+    def test_a_read_that_does_not_end_is_given_up(self):
+        b = self.backend()
+        self.wlc.slow = 0.2                     # each answer is in time, all of them together are not
+        self.addCleanup(setattr, self.wlc, "slow", 0)
+        with mock.patch.object(clishell, "ANSWER_MAX", 1), self.assertLogs("dragoman", "INFO") as logs:
+            b.tick()
+        self.assertIn(clishell.ENDLESS, "\n".join(logs.output))
+        self.assertTrue(b.offline())
 
     def test_a_refused_login_is_not_tried_again_soon(self):
         b = self.backend(MOBILITYEXPRESS_PW="wrong")
