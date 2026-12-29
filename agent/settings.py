@@ -431,7 +431,7 @@ SPEC = [
     Setting("NETGEAR_WEB_HOST", None, "netgear_web", host, "The switch's management address.", required=True),
     Setting("NETGEAR_WEB_PORT", "80", "netgear_web", integer(1, 65535), "The port of its web page (HTTP only)."),
     Setting("NETGEAR_WEB_PW", None, "netgear_web", None,
-            "Its password. Only a hash of it is sent, but over plain HTTP; keep it in an env file.", secret=True, required=True),
+            "Its password. A hash of it is sent, over plain HTTP; keep it in an env file.", secret=True, required=True),
     Setting("NETGEAR_WEB_UPLINK", None, "netgear_web", integer(1, 48),
             "Port number of the uplink. The switch shows nothing the agent could tell it from.", required=True),
     Setting("NETGEAR_WEB_SHOW_VLANS", "0", "netgear_web", flag,

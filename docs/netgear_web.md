@@ -12,10 +12,11 @@ it shows is the agent's.
 
 - **The agent logs in about every 30 seconds for two seconds**, and logs out. The switch lets a few users in at a time (four on the one tried;
   Settings, "HTTP Configuration"), so you can stay on its page.
-- **Only a hash of the password crosses the network**, but over plain HTTP, and so does the session cookie. Use a password that is used
-  nowhere else, and keep the switch's address in a management network.
+- **The password is not safe on an open network.** The page is plain HTTP. Only a hash of the password is sent, but the number it is
+  mixed with was the same every time on the switch tried, so whoever reads the hash can log in with it. Use a password that is used nowhere
+  else, and keep the switch's address in a management network.
 - **After a refused login the agent waits ten minutes**, as the switch locks the login after wrong passwords. While it says that it is
-  locked, the agent sends no password.
+  locked, the agent sends no password. When it has too many users, the agent tries again after a minute.
 
 ## VLANs
 

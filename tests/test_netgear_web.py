@@ -22,6 +22,8 @@ for name in ("dashboard", "portStatistics", "vlan"):
         PAGES[f"/{name}.cgi"] = page.read()
 LOGIN = ("<form action='/login.cgi'><div class='pwdErrStyle'>%s</div><input type=hidden id='rand' value='1297427084' disabled></form>"
          "<p>If logging in for the first time, use the password on the label.</p>")
+LOCKED = "Your account is temporarily locked. Try again in @5@ minutes."
+FULL = "The maximum number of sessions has been reached. Wait a few minutes and then try again."
 OUT = '<html><script>\n\ttop.location.href = "/login.cgi";\n</script></html>'
 ENV = {"DEVICE_BACKEND": "netgear_web", "DEVICE_MAC": "74:83:c2:00:00:33", "NETGEAR_WEB_HOST": "192.0.2.9", "NETGEAR_WEB_PW": "s3cret",
        "NETGEAR_WEB_UPLINK": "8"}
@@ -35,6 +37,7 @@ class Switch(http.server.ThreadingHTTPServer):
         self.pages, self.notice, self.seen, self.users = dict(PAGES), "", [], 0
         self.wanted = netgear_web.digest("secret123", "1297427084")
         self.forgets = False      # ends every login at once
+        self.full, self.login = False, LOGIN      # too many users; the login page
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -55,9 +58,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             s.users -= self.headers.get("Cookie") == "SID=abc`\\d"
             self.close_connection = True      # no answer, as the switch does
             return
-        if form["password"] != [s.wanted]:
-            s.notice = "Invalid Password"
-            return self.answer(LOGIN % s.notice)
+        if s.full or form["password"] != [s.wanted]:      # said in this answer only, not on the page read after it
+            return self.answer(LOGIN % (FULL if s.full else "Invalid Password"))
         s.users += 1
         self.answer("<html></html>", "abc`\\d")
 
@@ -65,7 +67,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         s = self.server
         s.seen.append(f"GET {self.path}")
         if self.path == "/login.cgi":
-            return self.answer(LOGIN % s.notice)
+            return self.answer(s.login % s.notice)
         inside = s.users and not s.forgets and self.headers.get("Cookie") == "SID=abc`\\d"
         body = s.pages.get(self.path) if inside else OUT
         if body is None:
@@ -161,6 +163,9 @@ class NetgearWeb(unittest.TestCase):
             backend, self.switch.seen = self.make(), []
             self.assertIs(backend.apply(cfg()), True)
             self.assertEqual({p for p in self.switch.seen if p.startswith("POST")}, {"POST /login.cgi", "POST /logout.cgi"})
+        with self.assertLogs("dragoman.switch", "INFO") as log:
+            self.make().apply(cfg())
+        self.assertIn("note about 127.0.0.1: the switch is in the VLAN mode Advanced 802.1Q VLAN", "".join(log.output))
         with self.assertRaises(AssertionError):
             backend.push(None, None)
 
@@ -179,23 +184,50 @@ class NetgearWeb(unittest.TestCase):
             self.backend.read_state()
         self.assertEqual(self.switch.users, 0)
 
+    def refused(self, words, sent):
+        """One visit that fails with these words, and whether it sent the password."""
+        self.switch.seen = []
+        with self.assertRaisesRegex(PermissionError, words):
+            self.backend.read_state()
+        self.assertEqual(self.switch.seen, ["GET /login.cgi"] + ["POST /login.cgi"] * sent)
+
+    def later(self, seconds):
+        """The clock `seconds` on, for the wait after a login."""
+        self.backend.web.until -= seconds
+
     def test_a_refused_login_is_not_repeated_at_once(self):
         self.switch.wanted = "another"
-        with self.assertRaisesRegex(PermissionError, "Invalid Password"):
-            self.backend.read_state()
-        n = len(self.switch.seen)
+        self.refused("Invalid Password", sent=True)
+        self.later(netgear_web.REFUSED - 5)
+        self.switch.seen = []
         with self.assertRaisesRegex(PermissionError, "tried again"):
             self.backend.read_state()
-        self.assertEqual(len(self.switch.seen), n)
-        # Later the switch says it is locked: no password is sent then.
-        self.switch.notice, self.switch.seen = "Your account is temporarily locked. Try again in @5@ minutes.", []
-        self.backend.web.refused -= netgear_web.REFUSED
-        with self.assertRaisesRegex(PermissionError, "temporarily locked"):
-            self.backend.read_state()
-        self.assertEqual(self.switch.seen, ["GET /login.cgi"])
-        self.switch.notice, self.switch.wanted = "", netgear_web.digest("secret123", "1297427084")
-        self.backend.web.refused -= netgear_web.REFUSED
+        self.assertEqual(self.switch.seen, [])
+
+    def test_a_locked_login_gets_no_password(self):
+        self.switch.notice = LOCKED
+        self.refused("temporarily locked", sent=False)
+        self.later(netgear_web.REFUSED)
+        self.refused("temporarily locked", sent=False)
+        self.switch.notice = ""
+        self.later(netgear_web.REFUSED)
         self.assertEqual(len(self.backend.read_state()[0]), 8)
+
+    def test_somebody_elses_wrong_password_does_not_stop_the_agent(self):
+        self.switch.notice = "Invalid Password"
+        self.assertEqual(len(self.backend.read_state()[0]), 8)
+
+    def test_too_many_users_is_tried_again_soon(self):
+        self.switch.full = True
+        self.refused("maximum number of sessions", sent=True)
+        self.later(netgear_web.FULL)
+        with mock.patch.object(self.switch, "login", "<div class='pwdErrStyle'>%s</div>"):      # the page without its form
+            self.switch.notice = FULL
+            self.refused("maximum number of sessions", sent=False)
+        self.switch.full = False           # the notice still there, with the form: it tries
+        self.later(netgear_web.FULL)
+        self.assertEqual(len(self.backend.read_state()[0]), 8)
+        self.assertLess(netgear_web.FULL, netgear_web.REFUSED)
 
     def test_a_login_the_switch_ends(self):
         self.switch.forgets = True

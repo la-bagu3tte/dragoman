@@ -28,6 +28,7 @@ log = logging.getLogger("dragoman.netgear_web")
 TIMEOUT = 10
 READ_EVERY = 30          # seconds between visits; one takes about 2
 REFUSED = 600            # seconds without another try after a refused login
+FULL = 60                # the same when the switch has too many users
 READING = frozenset({("GET", "/login.cgi"), ("POST", "/login.cgi"), ("POST", "/logout.cgi"),
                      ("GET", "/dashboard.cgi"), ("GET", "/portStatistics.cgi"), ("GET", "/vlan.cgi")})
 PAGE_MAX = 1024 * 1024   # bytes of one page; the real ones are up to 32 KB
@@ -62,6 +63,9 @@ class Page(HTMLParser):
         if self.items:
             self.items[-1][2].append(data)
 
+    def has(self, key):
+        return any(a.get("id") == key for a in self.inputs)
+
     def value(self, key):
         """The value of the input with this id. ValueError when there is none."""
         for a in self.inputs:
@@ -80,7 +84,7 @@ class Page(HTMLParser):
 class Web:
     def __init__(self, host, port, password):
         self.host, self.port, self.password = host, port, password
-        self.refused = None       # when the switch last refused the login
+        self.wait, self.until = 0, 0      # after a login that failed: seconds without another one, and when they end (monotonic)
         self.cookie = None        # of this visit
 
     def _request(self, method, path, form=None):
@@ -106,29 +110,37 @@ class Web:
         return r, body
 
     def _notice(self, page):
-        """What the login page says went wrong: a wrong password, too many users, a locked login."""
+        """What the login page says went wrong: a wrong password, too many users ("The maximum number of sessions has been reached..."),
+        a locked login ("Your account is temporarily locked. Try again in ...")."""
         return next((text for _, a, text in page.texts() if "pwdErrStyle" in a.get("class", "").split()), "")
 
     def _login(self):
         self.cookie = None
         page = Page(self._request("GET", "/login.cgi")[1])
-        notice = self._notice(page)      # locked: a try now would only be another wrong one
-        if not notice:
+        notice = self._notice(page)
+        # Locked: a try now would only be another wrong one. Anything else may be about somebody else's login. With too many users the
+        # page may come without its form.
+        if "locked" not in notice.lower() and not (self._full(notice) and not page.has("rand")):
             r, body = self._request("POST", "/login.cgi", {"password": digest(self.password, page.value("rand"))})
             for name, value in r.getheaders():
                 sid = re.match(r"SID=[^;\s]+", value) if name.lower() == "set-cookie" else None
                 if sid:
-                    self.cookie, self.refused = sid[0], None
+                    self.cookie = sid[0]
                     return
             notice = self._notice(Page(body)) or "no session"
-        self.refused = time.monotonic()
+        self.wait = FULL if self._full(notice) else REFUSED
+        self.until = time.monotonic() + self.wait
         raise PermissionError(f"{self.host} refused the login: {notice}")
+
+    @staticmethod
+    def _full(notice):
+        return "maximum" in notice.lower() and "sessions" in notice.lower()
 
     @contextlib.contextmanager
     def visit(self):
         """Log in, yield get(page), log out. Raises OSError or ValueError."""
-        if self.refused is not None and time.monotonic() - self.refused < REFUSED:
-            raise PermissionError(f"{self.host} refused the login; tried again {REFUSED // 60} minutes after that")
+        if time.monotonic() < self.until:
+            raise PermissionError(f"{self.host} refused the login; tried again {self.wait} seconds after that")
         self._login()
         try:
             yield self._page
@@ -188,12 +200,12 @@ def table(ports, counters):
 
 
 def vlans_of(page, count):
-    """({port: (native, tagged)}, VLAN ids) of vlan.cgi. ValueError in a mode that is not read."""
+    """({port: (native, tagged)}, VLAN ids) of vlan.cgi. NotCompared in a mode that is not read."""
     mode = page.value("vlanMod")
     if mode == "0":
         return {i: (1, frozenset()) for i in range(1, count + 1)}, frozenset({1})
     if mode != "3":
-        raise ValueError(f"the switch is in the VLAN mode {MODES.get(mode, mode)}, and only Basic 802.1Q VLAN is read")
+        raise polled.NotCompared(f"the switch is in the VLAN mode {MODES.get(mode, mode)}, and only Basic 802.1Q VLAN is read")
     modes, access, vlans = [], {}, set()
     for tag, a, parts in page.items:
         text = "".join(parts).strip()
@@ -246,12 +258,6 @@ class NetgearWebBackend(PolledBackend):
                                                native=members[i][0], tagged=members[i][1]) for i, p in enumerate(ports, 1)}, vlans)
 
     def _reconcile(self, drift=False):
-        if not self.ports:   # their number comes from the switch
-            try:
-                self.read_config()
-            except polled.ERRORS as exc:
-                log.info("netgear_web: cannot read the config of %s (%s)", self.host, exc)
-                return True
         super()._reconcile(drift)
         return True   # nothing is ever sent, whatever the comparison said
 
