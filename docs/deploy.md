@@ -247,6 +247,8 @@ the two differ or when the code reads a variable that is not in it.
 | `NETGEAR_WEB_PW` | required | netgear_web | Its password. A hash of it is sent, over plain HTTP; keep it in an env file. |
 | `NETGEAR_WEB_UPLINK` | required | netgear_web | Port number of the uplink. The switch shows nothing the agent could tell it from. |
 | `NETGEAR_WEB_SHOW_VLANS` | `0` | netgear_web | `1` tells the controller that the switch has VLANs, so its record can hold the VLANs of each port. A VLAN changed there is only logged. |
+| `NETGEAR_WEB_PROTECT` | unset | netgear_web | Ports the agent must never change, e.g. `3,5-7`: a config that would change anything on one is refused whole. |
+| `NETGEAR_WEB_APPLY` | `0` | netgear_web | `1` applies VLANs, port names and ports switched on or off; `0` only shows the switch. |
 | `HORACO_HOST` | required | horaco | The switch's management address. |
 | `HORACO_PORT` | `80` | horaco | The port of its web page (HTTP only). |
 | `HORACO_USER` | required | horaco | Its login, usually `admin`. |

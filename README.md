@@ -40,7 +40,7 @@ your UniFi gear.
 | **Older Cisco Catalysts**, classic IOS: 2960, 3560, 3750 | **Working** | Option: starting point | A 3560V2 and three 2960-X; changes on one 2960-X | [snmp](docs/snmp.md#classic-ios), [changing it](docs/catalyst-snmp.md) |
 | **EnGenius** access points (Private Cloud) | **Working** | No | Four access points: EWS356-FIT, EWS276-FIT | [engenius](docs/engenius.md) |
 | **Cisco Mobility Express** access points | **Working** | Radios: starting point | Two access points on one Mobility Express: AIR-AP2802I, AIR-CAP3702I; radios changed on the 3702I | [mobilityexpress](docs/mobilityexpress.md) |
-| **Netgear** GS308Ev4 | **Working** | No | A GS308Ev4 on V1.0.1.3 | [netgear_web](docs/netgear_web.md) |
+| **Netgear** GS308Ev4 | **Working** | Option: starting point | A GS308Ev4 on V1.0.1.3; changes on an unused port | [netgear_web](docs/netgear_web.md) |
 | **TP-Link Omada, Netgear**, others with SNMP | Starting point | No; [GS348T](docs/gs348t.md) as an option | Two Netgear GS348T, a TP-Link T1500G-8T | [snmp](docs/snmp.md) |
 | **Cisco SG200-08P and SG200-08** | Starting point | No | An SG200-08P | [sg200](docs/sg200.md) |
 | **Linux bridge** with physical Ethernet ports and LLDP | Starting point | No | A Firewalla Gold SE firewall in transparent bridge mode | [linuxbridge](docs/linuxbridge.md) |

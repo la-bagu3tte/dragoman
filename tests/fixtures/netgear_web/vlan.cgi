@@ -29,4 +29,5 @@
 <span vid-3>40</span><span vnm-3 untrans>GUEST<i tab-arrow class="tab-arrow icon-expand"></i></span>
 <span vid-3>50</span><span vnm-3 untrans>GAMES<i tab-arrow class="tab-arrow icon-expand"></i></span>
 <input type='hidden' id='vlanNum' value='6'>
+<input type=hidden id='hash' value="00000000000000000000000000000000">
 <input type=hidden id='vlanMod' value="3">

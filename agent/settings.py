@@ -444,6 +444,11 @@ SPEC = [
     Setting("NETGEAR_WEB_SHOW_VLANS", "0", "netgear_web", flag,
             "`1` tells the controller that the switch has VLANs, so its record can hold the VLANs of each port. A VLAN "
             "changed there is only logged."),
+    Setting("NETGEAR_WEB_PROTECT", None, "netgear_web", port_numbers,
+            "Ports the agent must never change, e.g. `3,5-7`: a config that would change anything on one is refused whole.",
+            empty_ok=True),
+    Setting("NETGEAR_WEB_APPLY", "0", "netgear_web", flag,
+            "`1` applies VLANs, port names and ports switched on or off; `0` only shows the switch."),
     # Horaco backend
     Setting("HORACO_HOST", None, "horaco", host, "The switch's management address.", required=True),
     Setting("HORACO_PORT", "80", "horaco", integer(1, 65535), "The port of its web page (HTTP only)."),
