@@ -26,7 +26,7 @@ A Mobility Express takes **five command-line sessions** at once, yours included.
 seconds. A sixth is turned away before its login ("Sorry, maximum number of connections reached!"): the agent logs that, keeps
 showing its last reading, and tries again at the next one. After 10 minutes without a reading the access point goes offline in UniFi.
 
-After a refused login the agent waits 15 minutes before the next, because repeats can lock the account.
+After a refused login the agent waits 15 minutes before the next, whatever it is for, because repeats can lock the account.
 
 ## The WLAN in the controller
 
@@ -92,7 +92,8 @@ What it does so that a change does not leave an access point silent:
   radio on again, at its next start if need be.
 - The commands for one radio get 30 seconds. After that it is turned on again, whatever was not sent.
 - A changed radio that is not up after 5 minutes gets its old settings.
-- A radio turned off on the Mobility Express stays off.
+- Only a radio that was changed gets old settings back. What happens to the other one meanwhile undoes nothing.
+- A radio turned off on the Mobility Express stays off, also when that happens during a change. It then keeps the settings it has.
 
 Nothing else the controller sends reaches the access points: not WLANs and their passwords, a minimum signal, a blocked client, a restart or an
 upgrade. The controller still offers them, and shows them as applied. They are not.
@@ -115,7 +116,10 @@ channel and SSID.
 Changing was tried on the AIR-CAP3702I only, from the controller to the radio: power, channel on both bands, a radar channel, 40 and 80 MHz,
 back to Auto, the LED, and a radio turned off (refused). The other access point's settings stayed as they were.
 
+The session was also broken there on purpose, with the 5 GHz radio off and half of a change sent. The agent read over a new connection that the
+radio was off, turned it on, and gave it its old channel, width and Auto again, 6 seconds after the break.
+
 Not proven: other versions and models, 802.11ax, more than one WLAN, a radio that is off, a read-only login, a stand-alone wireless LAN
 controller, whose command line is close to this one, and changing the access point that runs the Mobility Express or a dual-band radio
-(`802.11-abgn`). A broken session, an agent stopped while a radio is off, and a radio that does not come up are tested against a
-stand-in only.
+(`802.11-abgn`). An agent stopped while a radio is off and a radio that does not come up are tested against a stand-in only. The Mobility
+Express called a radio up within 12 seconds of its move to channel 100, so its state may not show that a radio still listens for radar.

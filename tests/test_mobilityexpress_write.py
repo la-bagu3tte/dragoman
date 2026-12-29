@@ -306,10 +306,28 @@ class Writing(unittest.TestCase):
         for apply in ("1", "0"):
             self.wlc.now["802.11a"]["on"] = False
             with open(os.path.join(self.state, "mobilityexpress-radio-off.json"), "w") as fh:
-                fh.write('{"band": "802.11a"}')
+                fh.write('["802.11a"]')
             b = self.backend(apply=apply)
             self.assertTrue(self.wlc.now["802.11a"]["on"])
             self.assertFalse(os.path.exists(b._off))
+
+    def test_two_radios_left_off_are_both_turned_on_again(self):
+        b = self.started()
+        real = self.wlc._answer
+
+        def lost(cmd):                           # once a radio is off, nothing turns it on
+            if re.search("enable AP-South", cmd):
+                raise OSError("cut")
+            return real(cmd)
+        with self.sleeps, mock.patch.object(self.wlc, "_answer", lost), self.logged() as said:
+            for band in SLOTS:
+                with contextlib.suppress(Exception):
+                    me.asyncio.run(b._switch(band, []))
+        self.assertIn("a radio may be off", "".join(said))
+        self.assertEqual([r["on"] for r in self.wlc.now.values()], [False, False])
+        self.read(self.backend())
+        self.assertEqual([r["on"] for r in self.wlc.now.values()], [True, True])
+        self.assertFalse(os.path.exists(b._off))
 
     def test_a_radio_that_does_not_come_up_gets_its_old_settings(self):
         b = self.started()
@@ -317,9 +335,116 @@ class Writing(unittest.TestCase):
         self.assertIs(b.apply(cfg(na=(36, "auto"))), True)
         self.read(b)
         self.assertEqual(self.wlc.now["802.11a"]["channel"], 36)             # it has its time
-        b._watch["until"] = 0
-        self.read(b)
+        self.expire(b)
         self.assertEqual((self.wlc.now["802.11a"]["channel"], self.wlc.now["802.11a"]["width"], self.wlc.now["802.11a"]["fixed"]), (100, 80, False))
+
+    def test_only_the_changed_radio_is_put_back(self):
+        b = self.started()
+        self.wlc.cut = "chan_width"
+        real = self.wlc._answer
+
+        def moves(cmd):                          # the Mobility Express gives 2.4 GHz another channel meanwhile
+            if "chan_width" in cmd:
+                self.wlc.now["802.11b"]["channel"] = 11
+            return real(cmd)
+        with self.sleeps, mock.patch.object(self.wlc, "_answer", moves):
+            self.assertIs(b.apply(cfg(na=(36, "auto"))), False)
+        self.assertEqual([c for c in self.wlc.changes() if "802.11b" in c], [])
+        self.assertEqual((self.wlc.now["802.11a"]["channel"], self.wlc.now["802.11a"]["fixed"]), (100, False))
+
+    def test_a_radio_that_is_down_for_another_reason_undoes_nothing(self):
+        b = self.started()
+        self.wlc.down.add("802.11a")
+        self.assertIs(b.apply(cfg(ng=(1, "auto"))), True)
+        self.expire(b)
+        self.assertEqual((self.wlc.now["802.11b"]["channel"], b._watch), (1, {}))
+        # Of two changed radios, the one that came up keeps its settings.
+        self.wlc.down.clear()
+        self.assertIs(b.apply(cfg()), True)
+        self.wlc.down.add("802.11a")
+        self.assertIs(b.apply(cfg(ng=(1, "auto"), na=(36, "auto"))), True)
+        self.expire(b)
+        self.assertEqual([r["channel"] for r in self.wlc.now.values()], [1, 100])
+
+    def test_the_other_radio_turned_off_meanwhile_undoes_nothing(self):
+        b = self.started()
+        real = self.wlc._answer
+
+        def off(cmd):
+            if "channel ap" in cmd:
+                self.wlc.now["802.11b"]["on"] = False
+            return real(cmd)
+        with mock.patch.object(self.wlc, "_answer", off):
+            self.assertIs(b.apply(cfg(na=(36, "auto"))), True)
+        self.assertEqual((self.wlc.now["802.11a"]["channel"], self.wlc.now["802.11b"]["on"]), (36, False))
+        self.assertEqual([c for c in self.wlc.changes() if "802.11b" in c], [])
+
+    def test_a_changed_radio_turned_off_on_the_mobility_express_stays_off(self):
+        b = self.started()
+        self.wlc.down.add("802.11a")
+        self.assertIs(b.apply(cfg(na=(36, "auto"))), True)
+        self.wlc.now["802.11a"]["on"] = False
+        self.wlc.typed.clear()
+        with self.assertNoLogs("dragoman", "INFO"):                          # it did not fail to come up
+            self.expire(b)
+        self.assertEqual((self.wlc.changes(), self.wlc.now["802.11a"]["on"], b._failed), ([], False, None))
+
+        # The same between the last command and the reading back.
+        self.wlc.reset()
+        b = self.started()
+        real, seen = self.wlc._answer, []
+
+        def off(cmd):
+            seen.append(cmd)
+            if cmd.startswith("show ap config 802.11a") and sum(c == "config 802.11a enable AP-South" for c in seen) and not os.path.exists(b._off):
+                self.wlc.now["802.11a"]["on"] = False
+            return real(cmd)
+        with mock.patch.object(self.wlc, "_answer", off):
+            self.assertIs(b.apply(cfg(na=(36, "auto"))), False)
+        self.assertEqual((seen.count("config 802.11a enable AP-South"), self.wlc.now["802.11a"]["on"]), (1, False))
+
+    def test_a_refused_login_holds_every_other_one_back(self):
+        for first in ("read", "apply", "locate"):
+            with self.subTest(first):
+                b = self.started()
+                b.password = "wrong"
+                logins = self.wlc.logins
+                {"read": lambda: self.read(b), "apply": lambda: b.apply(cfg(na=(36, "auto"))), "locate": lambda: b.locate(True)}[first]()
+                self.assertEqual(self.wlc.logins, logins + 1)
+                self.read(b)
+                self.assertIsNone(b.apply(cfg(na=(36, "auto"))))
+                with self.logged() as said:
+                    b.locate(True)
+                self.assertIn("the next try is in", "".join(said))
+                self.assertEqual((self.wlc.logins, self.wlc.changes()), (logins + 1, []))
+                b.password, b._pause = "secret", 0
+                self.assertIs(b.apply(cfg()), True)
+
+    def test_what_cannot_be_changed_now_opens_no_session_at_every_reading(self):
+        b = self.started()
+        self.wlc.deaf = True
+        self.assertIs(b.apply(cfg(na=(36, "auto"))), False)
+        self.quiet(b)
+        b._failed = b._failed[0], 0              # the hour is over
+        self.wlc.deaf, b._change_t = False, 0
+        self.read(b)
+        self.assertEqual(self.wlc.now["802.11a"]["channel"], 36)
+        self.assertIs(b.apply(cfg(ng=(1, "auto"), na=(165, "auto"))), False)      # one to change, one refused
+        self.quiet(b)
+
+    def expire(self, b):
+        """The changed radios' time to come up is over."""
+        self.read(b)
+        with mock.patch.object(me.time, "time", return_value=me.time.time() + me.UP_WITHIN + 1):
+            self.read(b)
+
+    def quiet(self, b):
+        """One session at a reading, the reading itself, although a repair is due."""
+        b._change_t = 0
+        for _ in range(3):
+            logins = self.wlc.logins
+            self.read(b)
+            self.assertEqual(self.wlc.logins, logins + 1)
 
     # --- keeping ---
     def test_a_change_made_elsewhere_is_repaired_but_not_at_once(self):
